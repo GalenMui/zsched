@@ -1,0 +1,74 @@
+cff-version: 1.2.0
+title: "zsched: Preemptive Accelerator Scheduling for Zynq"
+message: >-
+  If you use this work, please cite it, and also cite XSched (Shen et al., OSDI '25),
+  on whose abstraction this project is based.
+type: software
+authors:
+  - family-names: Mui
+    given-names: Galen
+repository-code: "https://github.com/GalenMui/zsched"
+abstract: >-
+  A research runtime investigating whether an XSched-style preemptible command-queue
+  abstraction can be extended to a bare AXI accelerator on a Zynq-7000 SoC, and whether
+  such an accelerator can support interruption with exact resumption (no lost work, no
+  idempotence requirement) — a level of preemption the XSched reference implementation
+  reports as unreachable for FPGAs.
+keywords:
+  - accelerator scheduling
+  - preemption
+  - FPGA
+  - Zynq-7000
+  - PYNQ-Z2
+  - checkpointing
+  - heterogeneous systems
+license: Apache-2.0
+references:
+  - type: conference-paper
+    title: "XSched: Preemptive Scheduling for Diverse XPUs"
+    authors:
+      - family-names: Shen
+        given-names: Weihang
+      - family-names: Han
+        given-names: Mingcong
+      - family-names: Liu
+        given-names: Jialong
+      - family-names: Chen
+        given-names: Rong
+      - family-names: Chen
+        given-names: Haibo
+    collection-title: >-
+      19th USENIX Symposium on Operating Systems Design and Implementation (OSDI '25)
+    year: 2025
+    start: 671
+    end: 692
+    isbn: "978-1-939133-47-2"
+    url: "https://www.usenix.org/conference/osdi25/presentation/shen-weihang"
+  - type: article
+    title: >-
+      Feel Free to Interrupt: Safe Task Stopping to Enable FPGA Checkpointing
+      and Context Switching
+    authors:
+      - family-names: Attia
+        given-names: Khaled M.
+      - family-names: Betz
+        given-names: Vaughn
+    journal: "ACM Transactions on Reconfigurable Technology and Systems"
+    volume: 13
+    issue: 1
+    year: 2020
+    doi: "10.1145/3372491"
+  - type: article
+    title: >-
+      EPOCH: Enabling Preemption Operation for Context Saving in Heterogeneous
+      FPGA Systems
+    authors:
+      - family-names: Malik
+        given-names: Arsalan Ali
+      - family-names: Karabulut
+        given-names: Emre
+      - family-names: Aysu
+        given-names: Aydin
+    year: 2025
+    notes: "arXiv:2501.16205 [cs.DC]"
+    url: "https://arxiv.org/abs/2501.16205"

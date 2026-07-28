@@ -1,0 +1,71 @@
+# Build output
+build/
+_build/
+out/
+*.o
+*.a
+*.so
+*.so.*
+compile_commands.json
+
+# Vivado / Vitis
+*.jou
+*.log
+*.str
+.Xil/
+vivado*.backup.*
+usage_statistics_webtalk*
+*.wdb
+*.pb
+*.rpx
+.cache/
+hw_handoff/
+*.hw/
+*.ip_user_files/
+*.sim/
+*.runs/
+*.gen/
+*.srcs/
+*.hbs/
+
+# Generated hardware artifacts (large; regenerate from scripts)
+*.bit
+*.bin
+*.xsa
+*.hwh
+*.ltx
+
+# Simulation
+*.vcd
+*.fst
+*.ghw
+obj_dir/
+work/
+xsim.dir/
+*.jou.bak
+
+# Coverage / profiling / sanitizers
+*.gcda
+*.gcno
+*.gcov
+coverage/
+*.profraw
+*.profdata
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Results: keep manifests and processed tables, ignore bulk raw captures
+results/raw/
+!results/**/*.md
+!results/**/manifest.json
