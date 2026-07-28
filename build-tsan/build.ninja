@@ -55,8 +55,6 @@ build CMakeFiles/zsched.dir/runtime/util.c.o: C_COMPILER__zsched_Debug /home/gal
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/runtime
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/runtime/event.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/runtime/event.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/runtime/event.c.o.d
@@ -64,8 +62,6 @@ build CMakeFiles/zsched.dir/runtime/event.c.o: C_COMPILER__zsched_Debug /home/ga
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/runtime
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/runtime/queue.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/runtime/queue.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/runtime/queue.c.o.d
@@ -73,8 +69,6 @@ build CMakeFiles/zsched.dir/runtime/queue.c.o: C_COMPILER__zsched_Debug /home/ga
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/runtime
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/runtime/runtime.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/runtime/runtime.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/runtime/runtime.c.o.d
@@ -82,8 +76,6 @@ build CMakeFiles/zsched.dir/runtime/runtime.c.o: C_COMPILER__zsched_Debug /home/
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/runtime
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/policies/registry.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/policies/registry.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/policies/registry.c.o.d
@@ -91,8 +83,6 @@ build CMakeFiles/zsched.dir/policies/registry.c.o: C_COMPILER__zsched_Debug /hom
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/policies
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/policies/builtin.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/policies/builtin.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/policies/builtin.c.o.d
@@ -100,8 +90,6 @@ build CMakeFiles/zsched.dir/policies/builtin.c.o: C_COMPILER__zsched_Debug /home
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/policies
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/backends/builtin.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/backends/builtin.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/backends/builtin.c.o.d
@@ -109,8 +97,6 @@ build CMakeFiles/zsched.dir/backends/builtin.c.o: C_COMPILER__zsched_Debug /home
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/backends
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 build CMakeFiles/zsched.dir/backends/sim.c.o: C_COMPILER__zsched_Debug /home/galenmui/projects/xsched/backends/sim.c || cmake_object_order_depends_target_zsched
   DEP_FILE = CMakeFiles/zsched.dir/backends/sim.c.o.d
@@ -118,8 +104,6 @@ build CMakeFiles/zsched.dir/backends/sim.c.o: C_COMPILER__zsched_Debug /home/gal
   INCLUDES = -I/home/galenmui/projects/xsched/include -I/home/galenmui/projects/xsched
   OBJECT_DIR = CMakeFiles/zsched.dir
   OBJECT_FILE_DIR = CMakeFiles/zsched.dir/backends
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
-  TARGET_PDB = libzsched.pdb
 
 
 # =============================================================================
@@ -134,9 +118,8 @@ build libzsched.a: C_STATIC_LIBRARY_LINKER__zsched_Debug CMakeFiles/zsched.dir/r
   OBJECT_DIR = CMakeFiles/zsched.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/zsched.dir/zsched.pdb
   TARGET_FILE = libzsched.a
-  TARGET_PDB = libzsched.pdb
+  TARGET_PDB = zsched.a.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_state
@@ -153,8 +136,6 @@ build CMakeFiles/test_state.dir/tests/unit/test_state.c.o: C_COMPILER__test_stat
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_state.dir
   OBJECT_FILE_DIR = CMakeFiles/test_state.dir/tests/unit
-  TARGET_COMPILE_PDB = CMakeFiles/test_state.dir/
-  TARGET_PDB = test_state.pdb
 
 
 # =============================================================================
@@ -171,9 +152,8 @@ build test_state: C_EXECUTABLE_LINKER__test_state_Debug CMakeFiles/test_state.di
   OBJECT_DIR = CMakeFiles/test_state.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_state.dir/
   TARGET_FILE = test_state
-  TARGET_PDB = test_state.pdb
+  TARGET_PDB = test_state.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_policy
@@ -190,8 +170,6 @@ build CMakeFiles/test_policy.dir/tests/unit/test_policy.c.o: C_COMPILER__test_po
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_policy.dir
   OBJECT_FILE_DIR = CMakeFiles/test_policy.dir/tests/unit
-  TARGET_COMPILE_PDB = CMakeFiles/test_policy.dir/
-  TARGET_PDB = test_policy.pdb
 
 
 # =============================================================================
@@ -208,9 +186,8 @@ build test_policy: C_EXECUTABLE_LINKER__test_policy_Debug CMakeFiles/test_policy
   OBJECT_DIR = CMakeFiles/test_policy.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_policy.dir/
   TARGET_FILE = test_policy
-  TARGET_PDB = test_policy.pdb
+  TARGET_PDB = test_policy.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_container
@@ -227,8 +204,6 @@ build CMakeFiles/test_container.dir/tests/unit/test_container.c.o: C_COMPILER__t
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_container.dir
   OBJECT_FILE_DIR = CMakeFiles/test_container.dir/tests/unit
-  TARGET_COMPILE_PDB = CMakeFiles/test_container.dir/
-  TARGET_PDB = test_container.pdb
 
 
 # =============================================================================
@@ -245,9 +220,8 @@ build test_container: C_EXECUTABLE_LINKER__test_container_Debug CMakeFiles/test_
   OBJECT_DIR = CMakeFiles/test_container.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_container.dir/
   TARGET_FILE = test_container
-  TARGET_PDB = test_container.pdb
+  TARGET_PDB = test_container.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_runtime
@@ -264,8 +238,6 @@ build CMakeFiles/test_runtime.dir/tests/integration/test_runtime.c.o: C_COMPILER
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_runtime.dir
   OBJECT_FILE_DIR = CMakeFiles/test_runtime.dir/tests/integration
-  TARGET_COMPILE_PDB = CMakeFiles/test_runtime.dir/
-  TARGET_PDB = test_runtime.pdb
 
 
 # =============================================================================
@@ -282,9 +254,8 @@ build test_runtime: C_EXECUTABLE_LINKER__test_runtime_Debug CMakeFiles/test_runt
   OBJECT_DIR = CMakeFiles/test_runtime.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_runtime.dir/
   TARGET_FILE = test_runtime
-  TARGET_PDB = test_runtime.pdb
+  TARGET_PDB = test_runtime.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_preemption
@@ -301,8 +272,6 @@ build CMakeFiles/test_preemption.dir/tests/integration/test_preemption.c.o: C_CO
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_preemption.dir
   OBJECT_FILE_DIR = CMakeFiles/test_preemption.dir/tests/integration
-  TARGET_COMPILE_PDB = CMakeFiles/test_preemption.dir/
-  TARGET_PDB = test_preemption.pdb
 
 
 # =============================================================================
@@ -319,9 +288,8 @@ build test_preemption: C_EXECUTABLE_LINKER__test_preemption_Debug CMakeFiles/tes
   OBJECT_DIR = CMakeFiles/test_preemption.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_preemption.dir/
   TARGET_FILE = test_preemption
-  TARGET_PDB = test_preemption.pdb
+  TARGET_PDB = test_preemption.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_concurrency
@@ -338,8 +306,6 @@ build CMakeFiles/test_concurrency.dir/tests/concurrency/test_concurrency.c.o: C_
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_concurrency.dir
   OBJECT_FILE_DIR = CMakeFiles/test_concurrency.dir/tests/concurrency
-  TARGET_COMPILE_PDB = CMakeFiles/test_concurrency.dir/
-  TARGET_PDB = test_concurrency.pdb
 
 
 # =============================================================================
@@ -356,9 +322,8 @@ build test_concurrency: C_EXECUTABLE_LINKER__test_concurrency_Debug CMakeFiles/t
   OBJECT_DIR = CMakeFiles/test_concurrency.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_concurrency.dir/
   TARGET_FILE = test_concurrency
-  TARGET_PDB = test_concurrency.pdb
+  TARGET_PDB = test_concurrency.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_faults
@@ -375,8 +340,6 @@ build CMakeFiles/test_faults.dir/tests/fault_injection/test_faults.c.o: C_COMPIL
   INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/tests -I/home/galenmui/projects/xsched/include
   OBJECT_DIR = CMakeFiles/test_faults.dir
   OBJECT_FILE_DIR = CMakeFiles/test_faults.dir/tests/fault_injection
-  TARGET_COMPILE_PDB = CMakeFiles/test_faults.dir/
-  TARGET_PDB = test_faults.pdb
 
 
 # =============================================================================
@@ -393,9 +356,82 @@ build test_faults: C_EXECUTABLE_LINKER__test_faults_Debug CMakeFiles/test_faults
   OBJECT_DIR = CMakeFiles/test_faults.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/test_faults.dir/
   TARGET_FILE = test_faults
-  TARGET_PDB = test_faults.pdb
+  TARGET_PDB = test_faults.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target zsbench
+
+
+#############################################
+# Order-only phony target for zsbench
+
+build cmake_object_order_depends_target_zsbench: phony || cmake_object_order_depends_target_zsched
+
+build CMakeFiles/zsbench.dir/benchmarks/zsbench.c.o: C_COMPILER__zsbench_Debug /home/galenmui/projects/xsched/benchmarks/zsbench.c || cmake_object_order_depends_target_zsbench
+  DEP_FILE = CMakeFiles/zsbench.dir/benchmarks/zsbench.c.o.d
+  FLAGS = -g -Wall -Wextra -Werror -Wshadow -Wcast-qual -Wpointer-arith -Wstrict-prototypes -Wmissing-prototypes -Wwrite-strings -Wredundant-decls -Wvla -Wdouble-promotion -Wformat=2 -fsanitize=thread -fno-omit-frame-pointer -g -std=c11
+  INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/include
+  OBJECT_DIR = CMakeFiles/zsbench.dir
+  OBJECT_FILE_DIR = CMakeFiles/zsbench.dir/benchmarks
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target zsbench
+
+
+#############################################
+# Link the executable zsbench
+
+build zsbench: C_EXECUTABLE_LINKER__zsbench_Debug CMakeFiles/zsbench.dir/benchmarks/zsbench.c.o | libzsched.a || libzsched.a
+  FLAGS = -g
+  LINK_FLAGS = -fsanitize=thread
+  LINK_LIBRARIES = libzsched.a
+  OBJECT_DIR = CMakeFiles/zsbench.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = zsbench
+  TARGET_PDB = zsbench.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target zsctl
+
+
+#############################################
+# Order-only phony target for zsctl
+
+build cmake_object_order_depends_target_zsctl: phony || cmake_object_order_depends_target_zsched
+
+build CMakeFiles/zsctl.dir/tools/zsctl.c.o: C_COMPILER__zsctl_Debug /home/galenmui/projects/xsched/tools/zsctl.c || cmake_object_order_depends_target_zsctl
+  DEP_FILE = CMakeFiles/zsctl.dir/tools/zsctl.c.o.d
+  FLAGS = -g -Wall -Wextra -Werror -Wshadow -Wcast-qual -Wpointer-arith -Wstrict-prototypes -Wmissing-prototypes -Wwrite-strings -Wredundant-decls -Wvla -Wdouble-promotion -Wformat=2 -fsanitize=thread -fno-omit-frame-pointer -g -std=c11
+  INCLUDES = -I/home/galenmui/projects/xsched -I/home/galenmui/projects/xsched/include
+  OBJECT_DIR = CMakeFiles/zsctl.dir
+  OBJECT_FILE_DIR = CMakeFiles/zsctl.dir/tools
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target zsctl
+
+
+#############################################
+# Link the executable zsctl
+
+build zsctl: C_EXECUTABLE_LINKER__zsctl_Debug CMakeFiles/zsctl.dir/tools/zsctl.c.o | libzsched.a || libzsched.a
+  FLAGS = -g
+  LINK_FLAGS = -fsanitize=thread
+  LINK_LIBRARIES = libzsched.a
+  OBJECT_DIR = CMakeFiles/zsctl.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = zsctl
+  TARGET_PDB = zsctl.dbg
+
+
+#############################################
+# Utility command for rtl-sim
+
+build rtl-sim: phony CMakeFiles/rtl-sim
 
 
 #############################################
@@ -432,6 +468,14 @@ build CMakeFiles/rebuild_cache.util: CUSTOM_COMMAND
 
 build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 
+
+#############################################
+# Custom command for CMakeFiles/rtl-sim
+
+build CMakeFiles/rtl-sim | ${cmake_ninja_workdir}CMakeFiles/rtl-sim: CUSTOM_COMMAND
+  COMMAND = cd /home/galenmui/projects/xsched/build-tsan && /home/galenmui/.local/opt/oss-cad-suite/bin/iverilog -g2012 -o /home/galenmui/projects/xsched/build-tsan/tb_preempt -s tb_preempt_equivalence /home/galenmui/projects/xsched/rtl/shell/zs_preempt_ctrl.v /home/galenmui/projects/xsched/rtl/accelerators/zs_accel_scan.v /home/galenmui/projects/xsched/rtl/sim/tb_preempt_equivalence.v && /home/galenmui/projects/xsched/build-tsan/tb_preempt
+  DESC = Running RTL preemption equivalence testbench
+
 # =============================================================================
 # Target aliases.
 
@@ -445,7 +489,7 @@ build zsched: phony libzsched.a
 #############################################
 # Folder: /home/galenmui/projects/xsched/build-tsan
 
-build all: phony libzsched.a test_state test_policy test_container test_runtime test_preemption test_concurrency test_faults
+build all: phony libzsched.a test_state test_policy test_container test_runtime test_preemption test_concurrency test_faults zsbench zsctl
 
 # =============================================================================
 # Built-in targets
@@ -454,14 +498,14 @@ build all: phony libzsched.a test_state test_policy test_container test_runtime 
 #############################################
 # Re-run CMake if any of its inputs changed.
 
-build build.ninja: RERUN_CMAKE | ../CMakeLists.txt /usr/share/cmake-3.22/Modules/CMakeCCompiler.cmake.in /usr/share/cmake-3.22/Modules/CMakeCCompilerABI.c /usr/share/cmake-3.22/Modules/CMakeCInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.22/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.22/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CMakeTestCCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.22/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.22/Modules/CheckIncludeFile.c.in /usr/share/cmake-3.22/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.22/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.22/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Bruce-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Compaq-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Compiler/HP-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IBMCPP-C-DetermineVersionInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SDCC-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SunPro-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TinyCC-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/VisualAge-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XL-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XLClang-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/zOS-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.22/Modules/FindPackageMessage.cmake /usr/share/cmake-3.22/Modules/FindThreads.cmake /usr/share/cmake-3.22/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.22/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-C.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake
+build build.ninja: RERUN_CMAKE | ../CMakeLists.txt /usr/share/cmake-3.22/Modules/CMakeCInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.22/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.22/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.22/Modules/FindPackageMessage.cmake /usr/share/cmake-3.22/Modules/FindThreads.cmake /usr/share/cmake-3.22/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-C.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake
   pool = console
 
 
 #############################################
 # A missing CMake input file is not an error.
 
-build ../CMakeLists.txt /usr/share/cmake-3.22/Modules/CMakeCCompiler.cmake.in /usr/share/cmake-3.22/Modules/CMakeCCompilerABI.c /usr/share/cmake-3.22/Modules/CMakeCInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.22/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.22/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CMakeTestCCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.22/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.22/Modules/CheckIncludeFile.c.in /usr/share/cmake-3.22/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.22/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.22/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Bruce-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Compaq-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Compiler/HP-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IBMCPP-C-DetermineVersionInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SDCC-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SunPro-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TinyCC-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/VisualAge-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XL-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XLClang-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/zOS-C-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.22/Modules/FindPackageMessage.cmake /usr/share/cmake-3.22/Modules/FindThreads.cmake /usr/share/cmake-3.22/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.22/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-C.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake: phony
+build ../CMakeLists.txt /usr/share/cmake-3.22/Modules/CMakeCInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CheckCSourceCompiles.cmake /usr/share/cmake-3.22/Modules/CheckIncludeFile.cmake /usr/share/cmake-3.22/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-C.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.22/Modules/FindPackageMessage.cmake /usr/share/cmake-3.22/Modules/FindThreads.cmake /usr/share/cmake-3.22/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-C.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake: phony
 
 
 #############################################

@@ -582,6 +582,7 @@ zs_status_t zs_queue_create(zs_device_t *dev, const zs_queue_config_t *cfg,
     q->batch_size = cfg->batch_size != 0 ? cfg->batch_size : 1;
     q->hints = cfg->hints;
     q->state = ZS_QUEUE_IDLE;
+    atomic_init(&q->refs, 1); /* the creator's reference */
 
     (void)snprintf(q->accel, sizeof(q->accel), "%s", cfg->accelerator);
 
@@ -637,6 +638,8 @@ fail_worker:
     (void)pthread_join(q->worker, NULL);
 fail_reg:
     zs_runtime_unregister_queue(q->rt, q);
+    (void)atomic_fetch_sub(&q->refs, 1);
+    zs_queue_wait_unreferenced(q);
 fail_hwq:
     q->ops->hwq_destroy(q->hwq);
 fail_pool:
@@ -658,8 +661,14 @@ zs_status_t zs_queue_destroy(zs_queue_t *q)
 
     if (q == NULL) return ZS_ERR_INVALID_ARG;
 
-    /* Unregister first so the scheduler stops touching us. */
+    /* Unregister first so the scheduler stops taking new references, then wait
+     * for any pass already in flight to release the one it holds. Without this
+     * the scheduler can be mid-suspend on a pointer we are about to free --
+     * a use-after-free that only surfaces under load (found by ASan, ~1 run in
+     * 20 of the concurrency suite). */
     zs_runtime_unregister_queue(q->rt, q);
+    (void)atomic_fetch_sub(&q->refs, 1);
+    zs_queue_wait_unreferenced(q);
 
     pthread_mutex_lock(&q->mtx);
     q->stopping = true;
@@ -870,6 +879,17 @@ zs_status_t zs_queue_cancel_pending(zs_queue_t *q)
     queue_refresh_state(q);
     pthread_mutex_unlock(&q->mtx);
     return ZS_OK;
+}
+
+void zs_queue_wait_unreferenced(zs_queue_t *q)
+{
+    /* A scheduler pass is bounded: the policy cannot block, and quiesce has a
+     * timeout, so this terminates. Spinning with a short sleep is simpler and
+     * cheaper than a condvar for a wait this rare and this short. */
+    while (atomic_load(&q->refs) > 0) {
+        struct timespec ts = { 0, 100000L }; /* 100 us */
+        (void)nanosleep(&ts, NULL);
+    }
 }
 
 zs_status_t zs_queue_get_stats(zs_queue_t *q, zs_queue_stats_t *out)

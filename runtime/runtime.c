@@ -122,9 +122,16 @@ void zs_runtime_schedule_once(zs_runtime_t *rt)
     ops = rt->policy_ops;
     policy = rt->policy;
     for (i = 0; i < rt->queue_count && count < ZS_MAX_QUEUES; i++) {
-        queues[count++] = rt->queues[i];
+        queues[count] = rt->queues[i];
+        /* Pin under rt->mtx. Unregistration also happens under rt->mtx, so a
+         * queue that has been unregistered can never be pinned here. */
+        (void)atomic_fetch_add(&queues[count]->refs, 1);
+        count++;
     }
     if (ops == NULL || policy == NULL || count == 0) {
+        for (i = 0; i < count; i++) {
+            (void)atomic_fetch_sub(&queues[i]->refs, 1);
+        }
         pthread_mutex_unlock(&rt->mtx);
         return;
     }
@@ -152,6 +159,9 @@ void zs_runtime_schedule_once(zs_runtime_t *rt)
 
     if (rc != ZS_OK) {
         ZS_WARN("policy '%s' failed to produce a schedule", ops->name);
+        for (i = 0; i < count; i++) {
+            (void)atomic_fetch_sub(&queues[i]->refs, 1);
+        }
         return;
     }
 
@@ -168,6 +178,10 @@ void zs_runtime_schedule_once(zs_runtime_t *rt)
             }
             break;
         }
+    }
+
+    for (i = 0; i < count; i++) {
+        (void)atomic_fetch_sub(&queues[i]->refs, 1);
     }
 }
 
@@ -368,7 +382,8 @@ zs_status_t zs_runtime_set_policy(zs_runtime_t *rt, const char *name)
     old_ops = rt->policy_ops;
     rt->policy = p;
     rt->policy_ops = ops;
-    (void)snprintf(rt->policy_name, sizeof(rt->policy_name), "%s", ops->name);
+    (void)snprintf(rt->policy_name, sizeof(rt->policy_name), "%.*s",
+                   (int)sizeof(rt->policy_name) - 1, ops->name);
     if (ops->tick_interval != NULL) {
         uint64_t t = ops->tick_interval(p);
         if (t != 0) rt->tick_ns = t;

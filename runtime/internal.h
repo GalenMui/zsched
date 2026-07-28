@@ -172,6 +172,14 @@ bool zs_cmd_list_remove(zs_cmd_list_t *l, zs_command_t *c);
 struct zs_queue {
     uint64_t id;
     uint32_t client_id;
+
+    /* Keeps the queue alive while the scheduler holds a bare pointer to it.
+     * The scheduler must release rt->mtx before calling suspend/resume (a slow
+     * backend quiesce would otherwise block queue creation), which leaves a
+     * window where a concurrent zs_queue_destroy() could free it underneath.
+     * Starts at 1 for the creator; the scheduler takes a reference under
+     * rt->mtx, so no reference can be taken after unregistration. */
+    atomic_int refs;
     zs_device_t *dev;
     zs_runtime_t *rt;
 
@@ -266,6 +274,8 @@ void zs_runtime_notify(zs_runtime_t *rt);
 /** Register/unregister a queue with the scheduler. Assigns q->id. */
 zs_status_t zs_runtime_register_queue(zs_runtime_t *rt, zs_queue_t *q);
 void zs_runtime_unregister_queue(zs_runtime_t *rt, zs_queue_t *q);
+/** Block until every scheduler reference to `q` has been released. */
+void zs_queue_wait_unreferenced(zs_queue_t *q);
 
 /** Forward an application hint to the active policy. */
 void zs_runtime_hint(zs_runtime_t *rt, uint64_t queue_id, const zs_hints_t *h);

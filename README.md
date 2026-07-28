@@ -95,6 +95,20 @@ physical hardware.
 
 ---
 
+## Quick start
+
+```sh
+make            # build
+make test       # unit + integration + concurrency + fault injection
+make check      # everything: tests + ASan + TSan + RTL + lint
+make rtl-sim    # RTL preemption equivalence testbench
+make synth      # Vivado area/Fmax on xc7z020clg400-1
+make bench      # benchmark sweep -> results/bench_sim.csv
+
+./build/zsctl info sim0     # what can this device actually do?
+./build/zsctl policies      # list scheduling policies
+```
+
 ## Documentation
 
 **Research**
@@ -110,9 +124,24 @@ physical hardware.
 - [`OPEN_RESEARCH_QUESTIONS.md`](docs/research/OPEN_RESEARCH_QUESTIONS.md) — Q1–Q8, ranked
 - [`BIBLIOGRAPHY.md`](docs/research/BIBLIOGRAPHY.md) — annotated, with read-status per source
 
-**Architecture and bring-up**
-- [`ARCHITECTURE_DECISION.md`](docs/architecture/ARCHITECTURE_DECISION.md)
-- [`ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) — Stage-0 measurements
+**Architecture**
+- [`ARCHITECTURE_DECISION.md`](docs/architecture/ARCHITECTURE_DECISION.md) — six candidates scored
+- [`SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
+- [`COMMAND_LIFECYCLE.md`](docs/architecture/COMMAND_LIFECYCLE.md) — the state machine and its invariants
+- [`CONCURRENCY_MODEL.md`](docs/architecture/CONCURRENCY_MODEL.md) — threads, lock order, ownership
+- [`MEMORY_MODEL.md`](docs/architecture/MEMORY_MODEL.md) — coherence, and why cache maintenance forces a driver
+
+**Preemption**
+- [`PREEMPTION_MODEL.md`](docs/preemption/PREEMPTION_MODEL.md) — the capability hierarchy and safe-point protocol
+- [`CONTEXT_FORMAT.md`](docs/preemption/CONTEXT_FORMAT.md)
+- [`ARBITRARY_CHECKPOINTING_INVESTIGATION.md`](docs/preemption/ARBITRARY_CHECKPOINTING_INVESTIGATION.md) — why readback is an extension, with evidence
+
+**API, verification, evaluation, report**
+- [`RUNTIME_API.md`](docs/api/RUNTIME_API.md) · [`DRIVER_ABI.md`](docs/api/DRIVER_ABI.md)
+- [`VERIFICATION_PLAN.md`](docs/verification/VERIFICATION_PLAN.md) — invariants V-1…V-12
+- [`EVALUATION_PLAN.md`](docs/evaluation/EVALUATION_PLAN.md) — results, including the inconclusive ones
+- [`TECHNICAL_REPORT.md`](docs/report/TECHNICAL_REPORT.md)
+- [`ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) · [`PYNQ_Z2_BRINGUP.md`](docs/bringup/PYNQ_Z2_BRINGUP.md)
 
 ---
 

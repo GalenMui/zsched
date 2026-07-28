@@ -1,8 +1,8 @@
-test_state 5 0.00124218
-test_policy 5 0.00149
-test_container 5 0.00120288
-test_runtime 4 0.00684097
-test_preemption 5 0.058738
-test_concurrency 3 0.235412
-test_faults 4 0.0538916
+test_state 11 0.000545612
+test_policy 11 0.000741827
+test_container 11 0.000671293
+test_runtime 10 0.00268531
+test_preemption 11 0.0252814
+test_concurrency 8 0.0791967
+test_faults 10 0.0216718
 ---

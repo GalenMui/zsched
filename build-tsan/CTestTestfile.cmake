@@ -18,3 +18,5 @@ add_test(test_concurrency "/home/galenmui/projects/xsched/build-tsan/test_concur
 set_tests_properties(test_concurrency PROPERTIES  TIMEOUT "120" _BACKTRACE_TRIPLES "/home/galenmui/projects/xsched/CMakeLists.txt;82;add_test;/home/galenmui/projects/xsched/CMakeLists.txt;91;zs_add_test;/home/galenmui/projects/xsched/CMakeLists.txt;0;")
 add_test(test_faults "/home/galenmui/projects/xsched/build-tsan/test_faults")
 set_tests_properties(test_faults PROPERTIES  TIMEOUT "120" _BACKTRACE_TRIPLES "/home/galenmui/projects/xsched/CMakeLists.txt;82;add_test;/home/galenmui/projects/xsched/CMakeLists.txt;92;zs_add_test;/home/galenmui/projects/xsched/CMakeLists.txt;0;")
+add_test(rtl_preempt_equivalence "/usr/bin/cmake" "--build" "/home/galenmui/projects/xsched/build-tsan" "--target" "rtl-sim")
+set_tests_properties(rtl_preempt_equivalence PROPERTIES  _BACKTRACE_TRIPLES "/home/galenmui/projects/xsched/CMakeLists.txt;117;add_test;/home/galenmui/projects/xsched/CMakeLists.txt;0;")

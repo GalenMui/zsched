@@ -296,7 +296,8 @@ static zs_status_t sim_get_info(void *dev_priv, zs_device_info_t *out)
 {
     sim_device_t *d = dev_priv;
     memset(out, 0, sizeof(*out));
-    (void)snprintf(out->name, sizeof(out->name), "%s", d->name);
+    (void)snprintf(out->name, sizeof(out->name), "%.*s",
+                   (int)sizeof(out->name) - 1, d->name);
     (void)snprintf(out->backend, sizeof(out->backend), "sim");
     out->accel_count = SIM_ACCEL_COUNT;
     out->clock_hz = 100000000ULL; /* mirrors the 100 MHz PL target */
@@ -312,7 +313,10 @@ static zs_status_t sim_list_accels(void *dev_priv, zs_accel_info_t *out,
     (void)dev_priv;
     for (i = 0; i < SIM_ACCEL_COUNT && n < cap; i++) {
         memset(&out[n], 0, sizeof(out[n]));
-        (void)snprintf(out[n].name, sizeof(out[n].name), "%s", g_accels[i].name);
+        /* Bound the source explicitly: both buffers are ZS_NAME_MAX, but the
+         * compiler cannot prove the source is terminated without a precision. */
+        (void)snprintf(out[n].name, sizeof(out[n].name), "%.*s",
+                       (int)sizeof(out[n].name) - 1, g_accels[i].name);
         out[n].max_level = g_accels[i].max_level;
         out[n].queue_depth = SIM_MAX_INFLIGHT;
         out[n].context_bytes = g_accels[i].context_bytes;
@@ -636,7 +640,8 @@ static zs_status_t sim_checkpoint(zs_hw_queue_t *hwq, zs_hw_command_t *cmd)
     }
     ctx->magic = SIM_CONTEXT_MAGIC;
     ctx->version = 1;
-    (void)snprintf(ctx->accel, sizeof(ctx->accel), "%s", hwq->def->name);
+    (void)snprintf(ctx->accel, sizeof(ctx->accel), "%.*s",
+                   (int)sizeof(ctx->accel) - 1, hwq->def->name);
     ctx->cmd_id = cmd->id;
     ctx->units_done = s->units_done;
     ctx->accum = s->accum;
