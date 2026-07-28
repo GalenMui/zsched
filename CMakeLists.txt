@@ -93,10 +93,27 @@ zs_add_test(test_faults      tests/fault_injection/test_faults.c)
 
 # ---------------------------------------------------------------- tools
 
-#add_executable(zsbench benchmarks/zsbench.c)
-#target_link_libraries(zsbench PRIVATE zsched)
-#target_include_directories(zsbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(zsbench benchmarks/zsbench.c)
+target_link_libraries(zsbench PRIVATE zsched)
+target_include_directories(zsbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
-#add_executable(zsctl tools/zsctl.c)
-#target_link_libraries(zsctl PRIVATE zsched)
-#target_include_directories(zsctl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(zsctl tools/zsctl.c)
+target_link_libraries(zsctl PRIVATE zsched)
+target_include_directories(zsctl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---------------------------------------------------------------- rtl sim
+
+find_program(IVERILOG_EXE iverilog)
+if(IVERILOG_EXE)
+  add_custom_target(rtl-sim
+    COMMAND ${IVERILOG_EXE} -g2012 -o ${CMAKE_BINARY_DIR}/tb_preempt
+            -s tb_preempt_equivalence
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/shell/zs_preempt_ctrl.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/accelerators/zs_accel_scan.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/sim/tb_preempt_equivalence.v
+    COMMAND ${CMAKE_BINARY_DIR}/tb_preempt
+    COMMENT "Running RTL preemption equivalence testbench"
+    VERBATIM)
+  add_test(NAME rtl_preempt_equivalence
+           COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target rtl-sim)
+endif()
