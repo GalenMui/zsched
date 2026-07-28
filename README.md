@@ -11,28 +11,51 @@ literature (Attia & Betz, TRETS '20; EPOCH, arXiv '25).
 
 ## Status
 
-**Phase 1 of 11 complete: research package and architecture decision.**
-
-No runtime code exists yet — deliberately. The project charter requires the architecture to be
-chosen on evidence before implementation begins.
-
 | Deliverable | Status |
 | --- | --- |
-| Stage-0 environment evidence | ✅ `measured` |
-| XSched deep dive (paper read in full + source inspected) | ✅ `researched` |
-| Related-systems matrix | ✅ `researched` |
-| Zynq/PYNQ-Z2 capability audit | ✅ `researched` |
-| Feasibility experiment plan | ✅ `designed` |
-| Open research questions | ✅ `researched` |
-| Architecture decision | ✅ `designed` |
-| Host runtime, scheduler, RTL, driver | ⬜ not started |
+| Research package + architecture decision | ✅ `researched` / `designed` |
+| C11 runtime, 11 scheduling policies, backend abstraction | ✅ `implemented` |
+| All four preemption levels incl. **Lv3b exact resumption** | ✅ `implemented`, `verified` |
+| RTL: preemption controller + checkpointable accelerator | ✅ `simulated`, `routed` |
+| Linux driver + ABI | ⚠️ `implemented`, **never loaded on hardware** |
+| Benchmarks + evaluation | ✅ `simulated` |
+| Technical report | ✅ written |
+| Board measurements | ❌ **blocked** — board unreachable |
 
-Every claim in this repository carries a status marker:
-`researched · designed · implemented · simulated · synthesized · routed · board-tested ·
-benchmarked · verified · blocked`.
+Every claim carries a status marker: `researched · designed · implemented · simulated ·
+synthesized · routed · board-tested · benchmarked · verified · blocked`.
 
-**No result is `board-tested`.** The PYNQ-Z2 is currently unreachable — see
-[`docs/bringup/ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) finding E-4.
+**No result is `board-tested`.** The PYNQ-Z2 is unreachable — see
+[`ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) findings E-4/E-5.
+
+### Verification
+
+```
+7 test suites, ~900 checks + 15 RTL checks — all passing
+  plain build .................. pass
+  AddressSanitizer + UBSan ..... pass
+  ThreadSanitizer .............. pass
+  RTL equivalence (iverilog) ... pass
+  Verilator lint ............... clean
+  cppcheck ..................... clean
+```
+
+`./scripts/run_tests.sh` runs every gate. Six real defects were found by these tools rather
+than by inspection — see [`TECHNICAL_REPORT.md`](docs/report/TECHNICAL_REPORT.md) §8.2.
+
+### Headline measurements
+
+| Quantity | Value | Status |
+| --- | --- | --- |
+| Preemption controller area | **24 LUT (0.045 %), 41 FF**, Fmax 272 MHz | `routed` |
+| Accelerator + controller | 330 LUT (0.62 %), timing met at 100 MHz | `routed` |
+| Context size | **72 bytes** | `measured` |
+| Safe-point latency | ≤ 64 cycles (~640 ns); idle quiesce 2 cycles | `simulated` |
+| Foreground p99 vs unscheduled | **2.06× better** (0.725 ms vs 1.490 ms) | `simulated` |
+| Throughput cost of scheduling | ~2.5× | `simulated` |
+
+For scale: EPOCH reports **62.2 µs per configuration frame** on this same device. Our entire
+context is smaller than one 404-byte frame.
 
 ---
 

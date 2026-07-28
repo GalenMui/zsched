@@ -69,3 +69,7 @@ venv/
 results/raw/
 !results/**/*.md
 !results/**/manifest.json
+
+# Vivado stray outputs
+clockInfo.txt
+*.rpx

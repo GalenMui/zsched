@@ -199,7 +199,7 @@ All pass. Total ~900 host checks and 15 RTL checks.
 
 ### 8.2 What the sanitizers found
 
-Five real defects, none found by reading the code:
+Six real defects, none found by reading the code:
 
 | Found by | Defect |
 | --- | --- |
@@ -208,6 +208,12 @@ Five real defects, none found by reading the code:
 | integration test | a failed checkpoint marked the command COMPLETED but never retired it, hanging every waiter |
 | **ASan** | `zs_runtime_set_policy()` could free a policy the scheduler thread was executing |
 | **TSan** | a recycled command could still be referenced by the backend |
+| **ASan, ~1 run in 20** | the scheduler holds a bare queue pointer across the `rt->mtx` release, so a concurrent `zs_queue_destroy()` could free it mid-suspend. Queues are now refcounted. |
+
+The last one is worth dwelling on: it is a direct consequence of a deliberate
+design choice (release `rt->mtx` before backend calls, so a slow `quiesce()`
+cannot block queue creation), and it was invisible in normal runs. It took a
+sanitizer plus repetition to surface.
 
 TSan additionally disproved a documented claim: `backend.h` asserted that hooks
 are never called concurrently for one hardware queue, but `poll()` genuinely runs
