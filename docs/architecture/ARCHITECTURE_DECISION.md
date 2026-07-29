@@ -185,9 +185,10 @@ The decision implies this order, chosen so that **F1 blocks as little as possibl
 1. **Stage 2 — host runtime + policies + simulated backend.** Fully testable natively with
    ASan/UBSan/TSan. Deterministic simulated accelerator with programmable safe-point behaviour.
    *No board needed.* This exercises Lv1 and the entire policy subsystem.
-2. **Stage 3/5 in RTL, verified in simulation.** Shell + descriptor fetcher + one accelerator of
-   each class + safe-point/context-export FSM. Verified in Verilator/Icarus, synthesised and routed
-   in Vivado for utilisation and Fmax. *No board needed* — and F2 says this will work.
+2. **Stage 3/5 RTL, partially implemented.** `zs_preempt_ctrl` and the stateful
+   `zs_accel_scan` safe-point/context path are simulated and routed. The
+   descriptor fetcher and additional accelerator classes were not built, so Lv2
+   remains degenerate and the intended shell is incomplete.
 3. **Stage 4 — multi-client, cancellation, shutdown.** Host-side. *No board needed.*
 4. **Stage 6+ — board bring-up, kernel driver, real measurement.** Gated on A-2.
 

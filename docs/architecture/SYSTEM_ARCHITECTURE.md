@@ -1,36 +1,29 @@
 # System Architecture
 
-**Status:** host runtime `implemented`; RTL `simulated` + `routed`; driver
-`implemented` but **never loaded on hardware**.
+**Status:** host runtime and simulation backend `implemented`; RTL `simulated`
+and `routed` out of context. A standalone driver and ABI exist, but no runtime
+backend uses them and the driver has never been loaded on hardware.
 
 ## 1. Overview
 
 ```
- ┌─ application process ─────────────┐  ┌─ application process ─┐
- │ libzsched (C11, opaque handles)   │  │ libzsched             │
- │   zs_queue → bounded pending ring │  │                       │
- │   worker thread (progressive)     │  │                       │
- │   poller thread (completions)     │  │                       │
- └──────────┬────────────────┬───────┘  └──────┬────────────────┘
-            │ events         │ decisions       │
-            ▼                │                 ▼
-      ╔═════════════════════════════════════════════════╗
-      ║ scheduler (thread today, daemon at Stage 6)     ║
-      ║   snapshot → policy → suspend/resume            ║
-      ║   CONTROL PLANE ONLY: never sees commands       ║
-      ╚═════════════════════════════════════════════════╝
-            │ backend vtable (zs_backend_ops_t)
-            ├── sim      (implemented, deterministic CI)
-            ├── uio/mmio (designed)
-            └── kernel   (implemented, untested)
-            ▼ AXI4-Lite (GP0) + AXI-HP
- ┌─ PL: zsched shell (xc7z020clg400-1) ────────────────┐
- │  zs_preempt_ctrl   24 LUT / 41 FF, 272 MHz          │
- │  zs_accel_scan     stateful, checkpointable         │
- │  (planned) descriptor fetcher = the real hwQueue    │
- │  (planned) event log + cycle counter                │
- └─────────────────────────────────────────────────────┘
+ application threads
+        │ public C API
+        ▼
+ libzsched
+   queue rings ─ worker thread ─ policy registry
+                    │
+                 poller thread ─ events/completions
+                    │ zs_backend_ops_t
+                    ▼
+              simulation backend
+       sim_vector | sim_scan | sim_pipeline
 ```
+
+This is the implemented execution path. The RTL pair is exercised by a separate
+Icarus equivalence testbench and a separate Vivado OOC flow; it is not connected
+to `libzsched`. The kernel driver is likewise a standalone artifact rather than
+a registered backend.
 
 ## 2. Layer responsibilities
 
@@ -39,7 +32,7 @@
 | `libzsched` | public API, command buffer, progressive launching, buffer pinning | scheduling policy, hardware specifics |
 | scheduler | *which queue runs*, policy, hints | *which command runs* |
 | backend | transport, descriptor format, preemption mechanism | command state, outstanding-work memory |
-| PL shell | safe points, context export, timestamps | policy |
+| RTL pair (separate today) | safe points and explicit scan-accelerator context | descriptor fetch, AXI control, DMA, policy |
 
 The division follows XSched's: the scheduler sees **events and queue status**,
 never individual commands. On a 650 MHz Cortex-A9 that separation matters far
@@ -74,3 +67,7 @@ Each of these paths is exercised by `tests/fault_injection/`.
 | Multi-process daemon + shared-memory IPC | designed; today the scheduler is a thread, so "multi-client" means multi-threaded |
 | PL event log / cycle counter | designed; needed before any preemption metric can be board-measured |
 | MMIO/UIO backend | designed |
+
+`CMakeLists.txt` exposes `ZS_WITH_MMIO`, but enabling it currently appends the
+missing file `backends/mmio.c`. The option is a placeholder, not partial MMIO
+support.

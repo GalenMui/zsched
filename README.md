@@ -1,8 +1,10 @@
 # zsched — Preemptive Accelerator Scheduling for Zynq
 
-A research project investigating whether operating-system scheduling abstractions — priority,
-fairness, deadlines, **preemption** — can be extended to programmable-logic accelerators on a
-heterogeneous Zynq-7000 SoC (TUL PYNQ-Z2, `xc7z020clg400-1`).
+A C11 accelerator-scheduling runtime, deterministic simulation backend, and a
+checkpointable Verilog accelerator/control pair targeting the Zynq-7000. The
+runtime implements priority, fairness, deadline, and preemption policies; the
+hardware/software integration needed to run those policies against a PYNQ-Z2
+has not been built.
 
 The design is grounded in **XSched** (Shen et al., OSDI '25) and in the FPGA checkpointing
 literature (Attia & Betz, TRETS '20; EPOCH, arXiv '25).
@@ -15,9 +17,9 @@ literature (Attia & Betz, TRETS '20; EPOCH, arXiv '25).
 | --- | --- |
 | Research package + architecture decision | ✅ `researched` / `designed` |
 | C11 runtime, 11 scheduling policies, backend abstraction | ✅ `implemented` |
-| All four preemption levels incl. **Lv3b exact resumption** | ✅ `implemented`, `verified` |
+| All four preemption levels incl. **Lv3b exact resumption** | ✅ runtime/simulation `implemented`, `verified` |
 | RTL: preemption controller + checkpointable accelerator | ✅ `simulated`, `routed` |
-| Linux driver + ABI | ⚠️ `implemented`, **never loaded on hardware** |
+| Linux driver + ABI | ⚠️ standalone source present; not connected to a runtime backend and never loaded |
 | Benchmarks + evaluation | ✅ `simulated` |
 | Technical report | ✅ written |
 | Board measurements | ❌ **blocked** — board unreachable |
@@ -87,34 +89,48 @@ See [`docs/research/XSCHED_DEEP_DIVE.md`](docs/research/XSCHED_DEEP_DIVE.md) §7
 
 ---
 
-## Selected architecture
+## Implemented architecture
 
-**Split runtime with an FPGA scheduling shell**, whose host control plane is realised first as a
-user-space runtime and which absorbs a kernel driver at Stage 6.
+The working system is in-process. Application threads submit through
+`libzsched`; runtime worker/poller threads evaluate one of eleven policies and
+invoke the `zs_backend_ops_t` vtable. Only `backends/sim.c` is registered in the
+default build.
 
 ```
- app process ── libzsched (C11) ──┐ events        ┌── zschedd daemon ──┐
-   zs_queue → pending ring        ├──── shm IPC ──┤  policy · hints    │
-   worker thread (progressive)    │               │  global XQ status  │
-   agent                          │◀── decisions ─└────────────────────┘
-        │ backend vtable: sim | uio/mmio | kernel driver
-        ▼ AXI4-Lite (GP0) + AXI-HP
- ┌─ PL: zsched shell (xc7z020) ───────────────────────────────┐
- │  descriptor fetcher (hwQueue)   ← Lv2 deactivate           │
- │  preemption controller          ← Lv3 interrupt            │
- │  context DMA export/import      ← Lv3b save/restore        │
- │  event log + cycle counter      ← metrics                  │
- │  accel: stateless │ stateful │ deep-pipeline               │
- └────────────────────────────────────────────────────────────┘
+ application threads
+        │ zs_submit / event waits
+        ▼
+ libzsched (runtime/, policies/)
+   bounded queue rings + worker/poller threads
+        │ zs_backend_ops_t
+        ▼
+ backends/sim.c
+   sim_vector | sim_scan | sim_pipeline
+   chunk safe points + 72-byte saved context
 ```
+
+Two additional implementation artifacts are tested separately from that path:
+
+- `rtl/shell/zs_preempt_ctrl.v` and `rtl/accelerators/zs_accel_scan.v` are
+  connected by `rtl/sim/tb_preempt_equivalence.v` and have been routed
+  out-of-context on `xc7z020clg400-1`;
+- `driver/zsched_drv.c` and `driver/zsched_abi.h` define a Linux character
+  driver/ABI, but no backend calls it and it has not been compiled for or loaded
+  on the target board.
+
+The multi-process `zschedd` daemon, shared-memory IPC, MMIO/UIO backend,
+AXI4-Lite CSR block, PL descriptor fetcher, context DMA, and event log shown in
+the design documents remain planned integration work. In particular,
+`ZS_WITH_MMIO=ON` currently names `backends/mmio.c`, which does not exist, so the
+option is not a usable hardware build.
 
 Rationale, scoring against five alternatives (kernel-first, bare-metal, AMP, FPGA microkernel), and
 the register of retained advanced goals with their triggers:
 [`docs/architecture/ARCHITECTURE_DECISION.md`](docs/architecture/ARCHITECTURE_DECISION.md).
 
-The architecture was chosen so that the **critical path is board-free**: the host runtime, the
-policy subsystem, the RTL, and the Lv3b correctness proof can all be built and verified without
-physical hardware.
+The architecture decision and trade study are retained in the linked document;
+the status labels there distinguish this intended split design from the
+in-process implementation above.
 
 ---
 
@@ -125,7 +141,7 @@ make            # build
 make test       # unit + integration + concurrency + fault injection
 make check      # everything: tests + ASan + TSan + RTL + lint
 make rtl-sim    # RTL preemption equivalence testbench
-make synth      # Vivado area/Fmax on xc7z020clg400-1
+make synth      # expensive Vivado OOC place/route; not needed for normal use
 make bench      # benchmark sweep -> results/bench_sim.csv
 
 ./build/zsctl info sim0     # what can this device actually do?
@@ -177,10 +193,10 @@ make bench      # benchmark sweep -> results/bench_sim.csv
 | PS | Dual Cortex-A9 @ 650 MHz, 512 MB DDR3, **no IOMMU** |
 | Tools | Vivado / Vitis 2025.2, Verilator 5.051, Yosys, Icarus, gcc 11 / clang 14 |
 
-Toolchain support for this part is `measured`: `get_parts` confirms the device, and a sibling
-project has a placed-and-routed PYNQ-Z2 bitstream from this same Vivado install closing timing at
-100 MHz (WNS +0.499 ns). PYNQ-Z2 *board files* are absent, so builds target the raw part with
-project-supplied XDC.
+The repository's own `scripts/synth_xc7z020.tcl` targets the raw part
+out-of-context because PYNQ-Z2 board files are absent. The checked local routed
+result for `zs_accel_scan` meets its 100 MHz constraint; it is not a full PS/PL
+design or a board result.
 
 ---
 
@@ -188,8 +204,6 @@ project-supplied XDC.
 
 - **XSched** (Apache-2.0) — the abstraction this project adapts. Not vendored; studied and
   reimplemented in C11. Upstreaming a Zynq backend is a stated aspiration, not a claim.
-- **Sibling repositories** under `~/projects` are **read-only references** for the PYNQ-Z2 build
-  flow and constraints. This project does not modify them.
 
 ---
 
