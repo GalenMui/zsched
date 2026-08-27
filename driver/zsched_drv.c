@@ -1,82 +1,67 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * zsched -- Linux platform driver for the PL accelerator shell.
- *
- * Status: `implemented`, NOT `board-tested`. It has never been loaded on
- * hardware, because the PYNQ-Z2 is unreachable (docs/bringup/
- * ENVIRONMENT_EVIDENCE.md finding E-4) and no armv7 cross-toolchain or target
- * kernel headers have been established (action A-3). It is included because
- * charter §6.2 asks for the driver architecture to exist and be reviewable, and
- * because its ABI (docs/api/DRIVER_ABI.md) is what the user-space backend will
- * target at Stage 6.
- *
- * NOTE ON LICENSING: this file is GPL-2.0, not Apache-2.0 like the rest of the
- * project. Linux kernel modules that use GPL-only symbols must be GPL. It is
- * kept in its own directory so the licence boundary is unambiguous.
- *
- * What this driver provides, and why it exists at all given that a user-space
- * UIO runtime already works (docs/research/ZYNQ_CAPABILITY_AUDIT.md §5):
- *
- *   1. Cache maintenance. ARMv7 cache ops are PL1-privileged, so user space
- *      physically cannot clean/invalidate. Without this, a user-space runtime
- *      must use uncached coherent buffers and eat slow CPU access.
- *   2. Interrupt-driven completion with a timestamp taken in the handler,
- *      rather than at whatever point a userspace thread is scheduled.
- *   3. Per-client contexts with quotas the client cannot bypass, which the
- *      audit notes is otherwise unavailable: Zynq-7000 has no IOMMU.
- */
-
-#include <linux/cdev.h>
+/* zsched ABI-v3 queue/ring driver. Rings and payload buffers are driver-owned. */
+#include <linux/atomic.h>
+#include <linux/compat.h>
 #include <linux/dma-mapping.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
-#include <linux/sched.h>
+#include <linux/poll.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 
 #include "zsched_abi.h"
 
 #define ZSCHED_DRV_NAME "zsched"
-#define ZSCHED_MAX_BUFS 64
-
-/* ---- PL register map (see docs/api/DRIVER_ABI.md §2) ---- */
-#define ZS_REG_ID          0x00
-#define ZS_REG_CTRL        0x04
-#define ZS_REG_STATUS      0x08
-#define ZS_REG_IRQ_STATUS  0x0C
-#define ZS_REG_IRQ_ENABLE  0x10
-#define ZS_REG_OPCODE      0x14
-#define ZS_REG_TOTAL       0x18
-#define ZS_REG_SRC_ADDR    0x1C
-#define ZS_REG_DST_ADDR    0x20
-#define ZS_REG_CTX_BASE    0x40   /* context window, 16 words */
-#define ZS_REG_CYCLES      0x80   /* free-running counter */
-#define ZS_REG_SAFEPT      0x84   /* measured safe-point latency */
-
-#define ZS_CTRL_START      BIT(0)
-#define ZS_CTRL_PAUSE      BIT(1)
-#define ZS_CTRL_ABORT      BIT(2)
-#define ZS_CTRL_RESUME     BIT(3)
-#define ZS_CTRL_RESET      BIT(4)
-
-#define ZS_STATUS_BUSY     BIT(0)
-#define ZS_STATUS_QUIESCED BIT(1)
-#define ZS_STATUS_QFAIL    BIT(2)
-#define ZS_STATUS_DONE     BIT(3)
 
 struct zsched_buf {
 	void *cpu;
 	dma_addr_t dma;
 	size_t size;
+	size_t alloc_size;
+	atomic_t refs;
+	atomic_t maps;
 	bool in_use;
+};
+
+struct zsched_pending {
+	u64 cmd_id;
+	u32 src;
+	u32 dst;
+	u32 sq_sequence;
+	u16 opcode;
+	bool valid;
+};
+
+struct zsched_queue {
+	struct mutex lock;
+	wait_queue_head_t wq;
+	struct zsched_hw_descriptor *sq;
+	dma_addr_t sq_dma;
+	struct zsched_hw_completion *cq;
+	dma_addr_t cq_dma;
+	struct zsched_pending *pending;
+	size_t sq_bytes;
+	size_t cq_bytes;
+	u32 order;
+	u32 entries;
+	u32 sq_prod;
+	u32 cq_cons;
+	u32 last_fault;
+	bool allocated;
+	bool enabled;
 };
 
 struct zsched_dev {
@@ -84,81 +69,89 @@ struct zsched_dev {
 	void __iomem *regs;
 	int irq;
 	struct miscdevice misc;
-
-	/* Serialises register access. The PL shell has one command register
-	 * set, so submissions are serialised here rather than in user space. */
-	struct mutex lock;
-
-	wait_queue_head_t wq;
-	u32 completion_seq;	/* incremented by the ISR */
-	u32 last_status;
-	u64 last_complete_ns;	/* timestamped IN the handler, not later */
-
-	struct zsched_buf bufs[ZSCHED_MAX_BUFS];
+	struct mutex owner_lock;
 	struct mutex buf_lock;
-
-	/* Per-client accounting. No IOMMU on Zynq-7000, so isolation is
-	 * enforced here or nowhere. */
-	atomic_t outstanding;
-	u32 quota;
+	atomic_t open_count;
+	struct zsched_buf bufs[ZSCHED_MAX_BUFS];
+	struct zsched_queue queues[ZSCHED_MAX_HW_QUEUES];
+	wait_queue_head_t event_wq;
 };
 
-/* ------------------------------------------------------------------ */
-/* Interrupt handling                                                  */
-/* ------------------------------------------------------------------ */
+static inline void __iomem *qreg(struct zsched_dev *zd, u32 q, u32 off)
+{
+	return zd->regs + ZS_REG_Q_BASE(q) + off;
+}
+
+static void zsched_put_pending(struct zsched_dev *zd,
+				struct zsched_pending *p)
+{
+	if (!p->valid)
+		return;
+	if (p->src < ZSCHED_MAX_BUFS)
+		atomic_dec_if_positive(&zd->bufs[p->src].refs);
+	if (p->dst < ZSCHED_MAX_BUFS)
+		atomic_dec_if_positive(&zd->bufs[p->dst].refs);
+	memset(p, 0, sizeof(*p));
+}
+
+static void zsched_drop_queue_refs(struct zsched_dev *zd,
+				   struct zsched_queue *q)
+{
+	u32 i;
+
+	if (!q->pending)
+		return;
+	for (i = 0; i < q->entries; i++)
+		zsched_put_pending(zd, &q->pending[i]);
+}
 
 static irqreturn_t zsched_isr(int irq, void *data)
 {
 	struct zsched_dev *zd = data;
-	u32 status;
+	u32 status, i;
 
-	status = readl(zd->regs + ZS_REG_IRQ_STATUS);
+	(void)irq;
+	status = readl(zd->regs + ZS_REG_IRQ_STATUS) & ZS_IRQ_VALID_MASK;
 	if (!status)
-		return IRQ_NONE;	/* shared line, not ours */
-
-	/* Timestamp here: this is the whole point of interrupt-driven
-	 * completion. Taking it after a userspace thread wakes would fold
-	 * scheduler latency into the measurement. */
-	zd->last_complete_ns = ktime_get_ns();
-	zd->last_status = readl(zd->regs + ZS_REG_STATUS);
-
-	/* W1C */
-	writel(status, zd->regs + ZS_REG_IRQ_STATUS);
-
-	zd->completion_seq++;
-	atomic_dec_if_positive(&zd->outstanding);
-	wake_up_interruptible(&zd->wq);
-
+		return IRQ_NONE;
+	writel(status, zd->regs + ZS_REG_IRQ_STATUS); /* W1C */
+	for (i = 0; i < ZSCHED_MAX_HW_QUEUES; i++) {
+		struct zsched_queue *q = &zd->queues[i];
+		if (!READ_ONCE(q->allocated))
+			continue;
+		if (status & (ZS_IRQ_COMPLETION | ZS_IRQ_QUEUE_ERROR |
+			      ZS_IRQ_ACCEL_FAULT | ZS_IRQ_PREEMPTED |
+			      ZS_IRQ_RESTORED))
+			wake_up_interruptible(&q->wq);
+	}
+	wake_up_interruptible(&zd->event_wq);
 	return IRQ_HANDLED;
 }
 
-/* ------------------------------------------------------------------ */
-/* Buffers                                                             */
-/* ------------------------------------------------------------------ */
-
 static int zsched_buf_alloc(struct zsched_dev *zd, struct zsched_buf_req *req)
 {
-	int i;
+	size_t alloc_size;
+	u32 i;
 	int ret = -ENOSPC;
 
-	if (req->size == 0 || req->size > SZ_16M)
+	if (!req->size || req->size > SZ_16M || req->flags)
 		return -EINVAL;
-
+	alloc_size = PAGE_ALIGN((size_t)req->size);
 	mutex_lock(&zd->buf_lock);
 	for (i = 0; i < ZSCHED_MAX_BUFS; i++) {
-		if (zd->bufs[i].in_use)
+		struct zsched_buf *b = &zd->bufs[i];
+		if (b->in_use)
 			continue;
-		zd->bufs[i].cpu = dma_alloc_coherent(zd->dev, req->size,
-						     &zd->bufs[i].dma,
-						     GFP_KERNEL);
-		if (!zd->bufs[i].cpu) {
-			ret = -ENOMEM;
-			break;
-		}
-		zd->bufs[i].size = req->size;
-		zd->bufs[i].in_use = true;
+		b->cpu = dma_alloc_coherent(zd->dev, alloc_size, &b->dma,
+					    GFP_KERNEL);
+		if (!b->cpu) { ret = -ENOMEM; break; }
+		b->size = req->size;
+		b->alloc_size = alloc_size;
+		atomic_set(&b->refs, 0);
+		atomic_set(&b->maps, 0);
+		b->in_use = true;
 		req->handle = i;
-		req->phys = (u64)zd->bufs[i].dma;
+		req->phys = 0; /* never disclose device addresses to userspace */
 		ret = 0;
 		break;
 	}
@@ -166,400 +159,727 @@ static int zsched_buf_alloc(struct zsched_dev *zd, struct zsched_buf_req *req)
 	return ret;
 }
 
-static int zsched_buf_free(struct zsched_dev *zd, u32 handle)
+static int zsched_buf_free(struct zsched_dev *zd,
+			   const struct zsched_buf_free_req *req)
 {
-	if (handle >= ZSCHED_MAX_BUFS)
-		return -EINVAL;
+	struct zsched_buf *b;
 
-	mutex_lock(&zd->buf_lock);
-	if (!zd->bufs[handle].in_use) {
-		mutex_unlock(&zd->buf_lock);
+	if (req->handle >= ZSCHED_MAX_BUFS || req->reserved)
 		return -EINVAL;
+	mutex_lock(&zd->buf_lock);
+	b = &zd->bufs[req->handle];
+	if (!b->in_use) { mutex_unlock(&zd->buf_lock); return -EINVAL; }
+	if (atomic_read(&b->refs) || atomic_read(&b->maps)) {
+		mutex_unlock(&zd->buf_lock);
+		return -EBUSY;
 	}
-	dma_free_coherent(zd->dev, zd->bufs[handle].size,
-			  zd->bufs[handle].cpu, zd->bufs[handle].dma);
-	zd->bufs[handle].in_use = false;
-	zd->bufs[handle].cpu = NULL;
+	dma_free_coherent(zd->dev, b->alloc_size, b->cpu, b->dma);
+	memset(b, 0, sizeof(*b));
 	mutex_unlock(&zd->buf_lock);
 	return 0;
 }
 
-/*
- * Explicit cache maintenance. This is the operation user space cannot perform
- * itself (ARMv7 cache ops are privileged), and therefore the main reason this
- * driver exists at all.
- */
-static int zsched_buf_sync(struct zsched_dev *zd, struct zsched_sync_req *req)
+static int zsched_buf_sync(struct zsched_dev *zd,
+			   const struct zsched_sync_req *req)
 {
 	struct zsched_buf *b;
-	enum dma_data_direction dir;
+	int ret = 0;
 
-	if (req->handle >= ZSCHED_MAX_BUFS)
+	if (req->handle >= ZSCHED_MAX_BUFS ||
+	    req->direction > ZSCHED_SYNC_FROM_DEVICE)
 		return -EINVAL;
+	mutex_lock(&zd->buf_lock);
 	b = &zd->bufs[req->handle];
-	if (!b->in_use)
-		return -EINVAL;
-	if (req->offset > b->size || req->length > b->size - req->offset)
-		return -EINVAL;
-
-	dir = (req->direction == ZSCHED_SYNC_TO_DEVICE)
-		    ? DMA_TO_DEVICE : DMA_FROM_DEVICE;
-
-	if (dir == DMA_TO_DEVICE)
-		dma_sync_single_for_device(zd->dev, b->dma + req->offset,
-					   req->length, dir);
-	else
-		dma_sync_single_for_cpu(zd->dev, b->dma + req->offset,
-					req->length, dir);
-	return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* Command submission                                                  */
-/* ------------------------------------------------------------------ */
-
-static int zsched_submit(struct zsched_dev *zd, struct zsched_job *job)
-{
-	if (job->src_handle >= ZSCHED_MAX_BUFS ||
-	    job->dst_handle >= ZSCHED_MAX_BUFS)
-		return -EINVAL;
-	if (!zd->bufs[job->src_handle].in_use ||
-	    !zd->bufs[job->dst_handle].in_use)
-		return -EINVAL;
-
-	/* Quota: bounded outstanding work per client. Without an IOMMU this
-	 * is the only thing standing between one client and the whole device. */
-	if (zd->quota && atomic_read(&zd->outstanding) >= (int)zd->quota)
-		return -EBUSY;
-
-	mutex_lock(&zd->lock);
-	writel(job->opcode, zd->regs + ZS_REG_OPCODE);
-	writel(job->total, zd->regs + ZS_REG_TOTAL);
-	writel(lower_32_bits(zd->bufs[job->src_handle].dma),
-	       zd->regs + ZS_REG_SRC_ADDR);
-	writel(lower_32_bits(zd->bufs[job->dst_handle].dma),
-	       zd->regs + ZS_REG_DST_ADDR);
-	/* Ordering: descriptor fields must be visible before START. */
-	wmb();
-	writel(ZS_CTRL_START, zd->regs + ZS_REG_CTRL);
-	atomic_inc(&zd->outstanding);
-	mutex_unlock(&zd->lock);
-	return 0;
-}
-
-/*
- * Preemption control. Mirrors the backend hooks in include/zsched/backend.h so
- * the user-space runtime sees the same model regardless of transport.
- */
-static int zsched_preempt(struct zsched_dev *zd, struct zsched_preempt_req *req)
-{
-	unsigned long deadline;
-	u32 status;
-	int ret = 0;
-
-	mutex_lock(&zd->lock);
-	switch (req->op) {
-	case ZSCHED_PREEMPT_PAUSE:
-		writel(ZS_CTRL_PAUSE, zd->regs + ZS_REG_CTRL);
-		/* Poll for quiesce. The safe-point bound is short (measured
-		 * <= 640 ns in simulation), so polling beats sleeping here. */
-		deadline = jiffies + msecs_to_jiffies(req->timeout_ms ?: 100);
-		do {
-			status = readl(zd->regs + ZS_REG_STATUS);
-			if (status & ZS_STATUS_QUIESCED)
-				break;
-			if (status & ZS_STATUS_QFAIL) {
-				ret = -ETIMEDOUT;
-				break;
-			}
-			cpu_relax();
-		} while (time_before(jiffies, deadline));
-
-		if (!ret && !(readl(zd->regs + ZS_REG_STATUS) &
-			      ZS_STATUS_QUIESCED))
-			ret = -ETIMEDOUT;
-		req->safe_point_cycles = readl(zd->regs + ZS_REG_SAFEPT);
-		break;
-
-	case ZSCHED_PREEMPT_RESUME:
-		writel(ZS_CTRL_RESUME, zd->regs + ZS_REG_CTRL);
-		writel(0, zd->regs + ZS_REG_CTRL);
-		break;
-
-	case ZSCHED_PREEMPT_ABORT:
-		writel(ZS_CTRL_ABORT, zd->regs + ZS_REG_CTRL);
-		break;
-
-	case ZSCHED_PREEMPT_RESET:
-		writel(ZS_CTRL_RESET, zd->regs + ZS_REG_CTRL);
-		writel(0, zd->regs + ZS_REG_CTRL);
-		atomic_set(&zd->outstanding, 0);
-		break;
-
-	default:
+	if (!b->in_use || req->offset > b->size ||
+	    req->length > b->size - req->offset) {
 		ret = -EINVAL;
+		goto out;
 	}
-	mutex_unlock(&zd->lock);
+	if (req->direction == ZSCHED_SYNC_TO_DEVICE)
+		dma_wmb();
+	else
+		dma_rmb();
+out:
+	mutex_unlock(&zd->buf_lock);
 	return ret;
 }
 
-static int zsched_ctx_xfer(struct zsched_dev *zd, struct zsched_ctx_req *req,
-			   bool write)
+static void zsched_program_queue(struct zsched_dev *zd, u32 id)
 {
-	u32 words[ZSCHED_CTX_WORDS];
-	unsigned int i;
-	u32 status;
-	int ret = 0;
+	struct zsched_queue *q = &zd->queues[id];
 
-	if (req->words > ZSCHED_CTX_WORDS)
+	writel(lower_32_bits(q->sq_dma), qreg(zd, id, ZS_QREG_SQ_BASE_LO));
+	writel(upper_32_bits(q->sq_dma), qreg(zd, id, ZS_QREG_SQ_BASE_HI));
+	writel(q->order, qreg(zd, id, ZS_QREG_SQ_ORDER));
+	writel(q->sq_prod, qreg(zd, id, ZS_QREG_SQ_PROD));
+	writel(lower_32_bits(q->cq_dma), qreg(zd, id, ZS_QREG_CQ_BASE_LO));
+	writel(upper_32_bits(q->cq_dma), qreg(zd, id, ZS_QREG_CQ_BASE_HI));
+	writel(q->order, qreg(zd, id, ZS_QREG_CQ_ORDER));
+	writel(q->cq_cons, qreg(zd, id, ZS_QREG_CQ_CONS));
+	wmb();
+}
+
+static int zsched_queue_create(struct zsched_dev *zd,
+			       struct zsched_queue_create *req)
+{
+	struct zsched_queue *q;
+	u32 id, order, entries;
+
+	if (req->flags || req->reserved0 || req->reserved1)
 		return -EINVAL;
+	order = req->ring_order ? req->ring_order : ZSCHED_DEFAULT_RING_ORDER;
+	if (order < ZSCHED_MIN_RING_ORDER || order > ZSCHED_MAX_RING_ORDER)
+		return -EINVAL;
+	if (req->queue_id == U32_MAX) {
+		for (id = 0; id < ZSCHED_MAX_HW_QUEUES; id++)
+			if (!READ_ONCE(zd->queues[id].allocated))
+				break;
+	} else {
+		id = req->queue_id;
+	}
+	if (id >= ZSCHED_MAX_HW_QUEUES)
+		return -ENOSPC;
+	q = &zd->queues[id];
+	mutex_lock(&q->lock);
+	if (q->allocated) { mutex_unlock(&q->lock); return -EBUSY; }
+	entries = 1u << order;
+	q->sq_bytes = entries * sizeof(*q->sq);
+	q->cq_bytes = entries * sizeof(*q->cq);
+	q->sq = dma_alloc_coherent(zd->dev, q->sq_bytes, &q->sq_dma,
+				   GFP_KERNEL);
+	if (!q->sq) { mutex_unlock(&q->lock); return -ENOMEM; }
+	q->cq = dma_alloc_coherent(zd->dev, q->cq_bytes, &q->cq_dma,
+				   GFP_KERNEL);
+	if (!q->cq) {
+		dma_free_coherent(zd->dev, q->sq_bytes, q->sq, q->sq_dma);
+		q->sq = NULL;
+		mutex_unlock(&q->lock);
+		return -ENOMEM;
+	}
+	q->pending = kcalloc(entries, sizeof(*q->pending), GFP_KERNEL);
+	if (!q->pending) {
+		dma_free_coherent(zd->dev, q->cq_bytes, q->cq, q->cq_dma);
+		dma_free_coherent(zd->dev, q->sq_bytes, q->sq, q->sq_dma);
+		q->cq = NULL; q->sq = NULL;
+		mutex_unlock(&q->lock);
+		return -ENOMEM;
+	}
+	q->order = order;
+	q->entries = entries;
+	q->sq_prod = 0;
+	q->cq_cons = 0;
+	q->last_fault = 0;
+	q->allocated = true;
+	q->enabled = false;
+	zsched_program_queue(zd, id);
+	req->queue_id = id;
+	req->ring_entries = entries;
+	req->descriptor_bytes = sizeof(*q->sq);
+	req->completion_bytes = sizeof(*q->cq);
+	mutex_unlock(&q->lock);
+	return 0;
+}
 
-	mutex_lock(&zd->lock);
-	status = readl(zd->regs + ZS_REG_STATUS);
-	if (!(status & ZS_STATUS_QUIESCED)) {
-		/* Refuse rather than sampling a moving target: a context read
-		 * outside quiesce would violate INV-CTX-STABLE and restore to
-		 * a wrong answer. */
-		mutex_unlock(&zd->lock);
+static int zsched_queue_destroy(struct zsched_dev *zd,
+				const struct zsched_queue_destroy *req)
+{
+	struct zsched_queue *q;
+	u32 cons;
+
+	if (req->queue_id >= ZSCHED_MAX_HW_QUEUES || req->flags)
+		return -EINVAL;
+	q = &zd->queues[req->queue_id];
+	mutex_lock(&q->lock);
+	if (!q->allocated) { mutex_unlock(&q->lock); return -EINVAL; }
+	cons = readl(qreg(zd, req->queue_id, ZS_QREG_SQ_CONS));
+	if (cons != q->sq_prod ||
+	    (readl(qreg(zd, req->queue_id, ZS_QREG_STATE)) & ZS_QSTATE_RUNNING)) {
+		mutex_unlock(&q->lock);
 		return -EBUSY;
 	}
+	writel(0, qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+	zsched_drop_queue_refs(zd, q);
+	dma_free_coherent(zd->dev, q->cq_bytes, q->cq, q->cq_dma);
+	dma_free_coherent(zd->dev, q->sq_bytes, q->sq, q->sq_dma);
+	kfree(q->pending);
+	q->sq = NULL; q->cq = NULL; q->pending = NULL;
+	q->allocated = false; q->enabled = false; q->entries = 0;
+	mutex_unlock(&q->lock);
+	return 0;
+}
 
-	if (write) {
-		if (copy_from_user(words, req->data, req->words * sizeof(u32))) {
-			ret = -EFAULT;
-			goto out;
-		}
-		for (i = 0; i < req->words; i++)
-			writel(words[i], zd->regs + ZS_REG_CTX_BASE + i * 4);
-	} else {
-		for (i = 0; i < req->words; i++)
-			words[i] = readl(zd->regs + ZS_REG_CTX_BASE + i * 4);
-		if (copy_to_user(req->data, words, req->words * sizeof(u32)))
-			ret = -EFAULT;
+static int zsched_submit(struct zsched_dev *zd, const struct zsched_submit *job)
+{
+	struct zsched_queue *q;
+	struct zsched_buf *src, *dst;
+	struct zsched_hw_descriptor *d;
+	struct zsched_pending *p;
+	u32 cons, slot;
+	u64 needed;
+
+	if (job->queue_id >= ZSCHED_MAX_HW_QUEUES ||
+	    (job->flags & ~ZS_DESC_F_PREEMPTIBLE) || job->reserved[0] ||
+	    job->reserved[1] || job->src_handle >= ZSCHED_MAX_BUFS ||
+	    job->dst_handle >= ZSCHED_MAX_BUFS || !job->work_count ||
+	    job->work_count > ZSCHED_MAX_INPUT_WORDS ||
+	    (job->opcode != 2 && job->opcode != 3))
+		return -EINVAL;
+	needed = (u64)job->work_count * sizeof(u32);
+	if (needed > job->src_bytes)
+		return -EINVAL;
+	q = &zd->queues[job->queue_id];
+	mutex_lock(&q->lock);
+	if (!q->allocated || !q->enabled) {
+		mutex_unlock(&q->lock);
+		return -EBUSY;
 	}
+	cons = readl(qreg(zd, job->queue_id, ZS_QREG_SQ_CONS));
+	if ((u32)(q->sq_prod - cons) >= q->entries) {
+		mutex_unlock(&q->lock);
+		return -EAGAIN;
+	}
+	mutex_lock(&zd->buf_lock);
+	src = &zd->bufs[job->src_handle];
+	dst = &zd->bufs[job->dst_handle];
+	if (!src->in_use || !dst->in_use || needed > src->size ||
+	    job->src_bytes > src->size || job->dst_bytes > dst->size ||
+	    (job->opcode == 2 && job->dst_bytes < sizeof(u64)) ||
+	    (job->opcode == 3 && job->dst_bytes < sizeof(u32))) {
+		mutex_unlock(&zd->buf_lock);
+		mutex_unlock(&q->lock);
+		return -EINVAL;
+	}
+	atomic_inc(&src->refs);
+	atomic_inc(&dst->refs);
+	mutex_unlock(&zd->buf_lock);
+	slot = q->sq_prod & (q->entries - 1u);
+	d = &q->sq[slot];
+	p = &q->pending[slot];
+	if (p->valid) {
+		atomic_dec_if_positive(&src->refs);
+		atomic_dec_if_positive(&dst->refs);
+		mutex_unlock(&q->lock);
+		return -EIO;
+	}
+	memset(d, 0, sizeof(*d));
+	d->version = ZSCHED_DESCRIPTOR_VERSION;
+	d->opcode = job->opcode;
+	d->flags = job->flags;
+	d->cmd_id = job->cmd_id;
+	d->src_addr = src->dma;
+	d->dst_addr = dst->dma;
+	d->work_count = job->work_count;
+	d->src_bytes = job->src_bytes;
+	d->dst_bytes = job->dst_bytes;
+	memcpy(d->params, job->params, sizeof(d->params));
+	p->cmd_id = job->cmd_id;
+	p->src = job->src_handle;
+	p->dst = job->dst_handle;
+	p->sq_sequence = q->sq_prod;
+	p->opcode = job->opcode;
+	p->valid = true;
+	dma_wmb();
+	q->sq_prod++;
+	writel(q->sq_prod, qreg(zd, job->queue_id, ZS_QREG_SQ_PROD));
+	mutex_unlock(&q->lock);
+	return 0;
+}
+
+static struct zsched_pending *zsched_find_pending(struct zsched_queue *q,
+						   u64 cmd_id)
+{
+	u32 i;
+	for (i = 0; i < q->entries; i++)
+		if (q->pending[i].valid && q->pending[i].cmd_id == cmd_id)
+			return &q->pending[i];
+	return NULL;
+}
+
+static int zsched_wait(struct zsched_dev *zd, struct zsched_wait_req *req)
+{
+	struct zsched_queue *q;
+	struct zsched_hw_completion c;
+	struct zsched_pending *p;
+	u32 prod, slot;
+	long ret;
+
+	if (req->queue_id >= ZSCHED_MAX_HW_QUEUES)
+		return -EINVAL;
+	q = &zd->queues[req->queue_id];
+	if (!READ_ONCE(q->allocated))
+		return -EINVAL;
+	ret = wait_event_interruptible_timeout(
+		q->wq,
+		readl(qreg(zd, req->queue_id, ZS_QREG_CQ_PROD)) !=
+			READ_ONCE(q->cq_cons) ||
+		(readl(qreg(zd, req->queue_id, ZS_QREG_STATE)) & ZS_QSTATE_FAULT),
+		msecs_to_jiffies(req->timeout_ms ? req->timeout_ms : 1));
+	if (ret < 0)
+		return ret;
+	if (!ret)
+		return -ETIMEDOUT;
+	mutex_lock(&q->lock);
+	prod = readl(qreg(zd, req->queue_id, ZS_QREG_CQ_PROD));
+	if (prod == q->cq_cons) {
+		q->last_fault = readl(qreg(zd, req->queue_id, ZS_QREG_FAULT));
+		mutex_unlock(&q->lock);
+		return -EIO;
+	}
+	dma_rmb();
+	slot = q->cq_cons & (q->entries - 1u);
+	c = q->cq[slot];
+	q->cq_cons++;
+	dma_wmb();
+	writel(q->cq_cons, qreg(zd, req->queue_id, ZS_QREG_CQ_CONS));
+	if (c.version != ZSCHED_COMPLETION_VERSION ||
+	    c.queue_id != req->queue_id || c.sequence != q->cq_cons - 1u) {
+		q->last_fault = ZSCHED_HWERR_BAD_VERSION;
+		mutex_unlock(&q->lock);
+		return -EPROTO;
+	}
+	p = zsched_find_pending(q, c.cmd_id);
+	if (!p) {
+		q->last_fault = ZSCHED_HWERR_BAD_DESCRIPTOR;
+		mutex_unlock(&q->lock);
+		return -EPROTO;
+	}
+	/* scan0 returns its scalar through completion metadata.  The vendor
+	 * DataMover is intentionally MM2S-only; materialize the ABI result in the
+	 * driver-owned coherent destination buffer before releasing its pin. */
+	if (c.status == ZSCHED_CPL_SUCCESS && p->dst < ZSCHED_MAX_BUFS) {
+		struct zsched_buf *dst = &zd->bufs[p->dst];
+		size_t result_bytes = p->opcode == 2 ? sizeof(u64) : sizeof(u32);
+
+		mutex_lock(&zd->buf_lock);
+		if (dst->in_use && dst->size >= result_bytes)
+			memcpy(dst->cpu, &c.result_metadata, result_bytes);
+		mutex_unlock(&zd->buf_lock);
+	}
+	zsched_put_pending(zd, p);
+	req->status = c.status;
+	req->error_code = c.error_code;
+	req->cmd_id = c.cmd_id;
+	req->result_metadata = c.result_metadata;
+	req->exec_cycles = c.exec_cycles;
+	req->work_done = c.work_done;
+	req->safe_point_cycles = c.safe_point_cycles;
+	req->preemptions = c.preemptions;
+	req->restores = c.restores;
+	req->sequence = c.sequence;
+	mutex_unlock(&q->lock);
+	return 0;
+}
+
+static int zsched_queue_control(struct zsched_dev *zd,
+				struct zsched_queue_control *req)
+{
+	struct zsched_queue *q;
+	u32 ctrl, state, current_lo, current_hi;
+	u64 current;
+	int ret = 0;
+
+	if (req->queue_id >= ZSCHED_MAX_HW_QUEUES ||
+	    req->op > ZSCHED_QUEUE_RESET || req->flags)
+		return -EINVAL;
+	q = &zd->queues[req->queue_id];
+	mutex_lock(&q->lock);
+	if (!q->allocated) { ret = -EINVAL; goto out; }
+	ctrl = q->enabled ? ZS_QCTRL_ENABLE : 0;
+	switch (req->op) {
+	case ZSCHED_QUEUE_DISABLE:
+		q->enabled = false;
+		writel(0, qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		break;
+	case ZSCHED_QUEUE_ENABLE:
+		q->enabled = true;
+		writel(ZS_QCTRL_ENABLE,
+		       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		break;
+	case ZSCHED_QUEUE_PREEMPT:
+		writel(ctrl | ZS_QCTRL_PREEMPT,
+		       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		ret = readl_poll_timeout(qreg(zd, req->queue_id, ZS_QREG_STATE),
+			state, state & (ZS_QSTATE_QUIESCED | ZS_QSTATE_FAULT),
+			1, (req->timeout_ms ? req->timeout_ms : 100) * 1000);
+		if (!ret && (state & ZS_QSTATE_FAULT))
+			ret = -EIO;
+		break;
+	case ZSCHED_QUEUE_RESUME:
+		state = readl(qreg(zd, req->queue_id, ZS_QREG_STATE));
+		current_lo = readl(qreg(zd, req->queue_id,
+					 ZS_QREG_CURRENT_ID_LO));
+		current_hi = readl(qreg(zd, req->queue_id,
+					 ZS_QREG_CURRENT_ID_HI));
+		current = (u64)current_lo | ((u64)current_hi << 32);
+		if (!(state & ZS_QSTATE_CTX_VALID) || current != req->cmd_id) {
+			ret = -ESTALE;
+			break;
+		}
+		q->enabled = true;
+		writel(ZS_QCTRL_ENABLE | ZS_QCTRL_RESUME,
+		       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		break;
+	case ZSCHED_QUEUE_ABORT: {
+		struct zsched_pending *p = zsched_find_pending(q, req->cmd_id);
+		state = readl(qreg(zd, req->queue_id, ZS_QREG_STATE));
+		current_lo = readl(qreg(zd, req->queue_id,
+					 ZS_QREG_CURRENT_ID_LO));
+		current_hi = readl(qreg(zd, req->queue_id,
+					 ZS_QREG_CURRENT_ID_HI));
+		current = (u64)current_lo | ((u64)current_hi << 32);
+		if (!p) { ret = -ENOENT; break; }
+		if ((state & ZS_QSTATE_RUNNING) && current == req->cmd_id) {
+			writel(ctrl | ZS_QCTRL_ABORT,
+			       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		} else {
+			u32 slot = p->sq_sequence & (q->entries - 1u);
+			q->sq[slot].flags |= ZS_DESC_F_CANCELLED;
+			dma_wmb();
+		}
+		break;
+	}
+	case ZSCHED_QUEUE_RESET:
+		writel(ZS_QCTRL_RESET,
+		       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		zsched_drop_queue_refs(zd, q);
+		q->sq_prod = 0;
+		q->cq_cons = 0;
+		q->enabled = true;
+		memset(q->sq, 0, q->sq_bytes);
+		memset(q->cq, 0, q->cq_bytes);
+		zsched_program_queue(zd, req->queue_id);
+		writel(ZS_QCTRL_ENABLE,
+		       qreg(zd, req->queue_id, ZS_QREG_CONTROL));
+		break;
+	}
+	state = readl(qreg(zd, req->queue_id, ZS_QREG_STATE));
+	req->state = state;
+	req->safe_point_cycles = readl(qreg(zd, req->queue_id,
+					       ZS_QREG_OCC_HWM));
 out:
-	mutex_unlock(&zd->lock);
+	mutex_unlock(&q->lock);
 	return ret;
 }
 
-/* ------------------------------------------------------------------ */
-/* File operations                                                     */
-/* ------------------------------------------------------------------ */
-
-static long zsched_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+static int zsched_queue_state(struct zsched_dev *zd,
+			      struct zsched_queue_state *s)
 {
-	struct zsched_dev *zd =
-		container_of(f->private_data, struct zsched_dev, misc);
+	struct zsched_queue *q;
+	u32 lo, hi;
+
+	if (s->queue_id >= ZSCHED_MAX_HW_QUEUES)
+		return -EINVAL;
+	q = &zd->queues[s->queue_id];
+	mutex_lock(&q->lock);
+	if (!q->allocated) { mutex_unlock(&q->lock); return -EINVAL; }
+	s->state = readl(qreg(zd, s->queue_id, ZS_QREG_STATE));
+	s->ring_entries = q->entries;
+	s->fault_code = readl(qreg(zd, s->queue_id, ZS_QREG_FAULT));
+	s->sq_prod = q->sq_prod;
+	s->sq_cons = readl(qreg(zd, s->queue_id, ZS_QREG_SQ_CONS));
+	s->cq_prod = readl(qreg(zd, s->queue_id, ZS_QREG_CQ_PROD));
+	s->cq_cons = q->cq_cons;
+	lo = readl(qreg(zd, s->queue_id, ZS_QREG_CURRENT_ID_LO));
+	hi = readl(qreg(zd, s->queue_id, ZS_QREG_CURRENT_ID_HI));
+	s->current_cmd_id = (u64)lo | ((u64)hi << 32);
+	s->occupancy_hwm = readl(qreg(zd, s->queue_id, ZS_QREG_OCC_HWM));
+	if (s->state & ZS_QSTATE_CTX_VALID) {
+		s->context_version = ZSCHED_CONTEXT_VERSION;
+		s->context_cmd_id = s->current_cmd_id;
+		s->context_accel_id = ZSCHED_ACCEL_ID_SCAN;
+	}
+	mutex_unlock(&q->lock);
+	return 0;
+}
+
+static u64 zsched_read_counter(struct zsched_dev *zd, u32 lo_off)
+{
+	u32 hi1, lo, hi2;
+	do {
+		hi1 = readl(zd->regs + lo_off + 4);
+		lo = readl(zd->regs + lo_off);
+		hi2 = readl(zd->regs + lo_off + 4);
+	} while (hi1 != hi2);
+	return (u64)lo | ((u64)hi2 << 32);
+}
+
+static long zsched_ioctl(struct file *file, unsigned int cmd,
+			 unsigned long arg)
+{
+	struct zsched_dev *zd = container_of(file->private_data,
+					     struct zsched_dev, misc);
 	void __user *uarg = (void __user *)arg;
-	int ret;
 
 	switch (cmd) {
 	case ZSCHED_IOC_INFO: {
-		struct zsched_info info = {
-			.abi_version = ZSCHED_ABI_VERSION,
+		struct zsched_info i = {
+			.abi_version = ZSCHED_ABI_VERSION, .struct_bytes = sizeof(i),
 			.hw_id = readl(zd->regs + ZS_REG_ID),
 			.max_level = ZSCHED_LEVEL_RESTORE,
-			.ctx_words = ZSCHED_CTX_WORDS,
+			.queue_count = ZSCHED_MAX_HW_QUEUES,
+			.default_ring_order = ZSCHED_DEFAULT_RING_ORDER,
+			.max_ring_order = ZSCHED_MAX_RING_ORDER,
 			.max_bufs = ZSCHED_MAX_BUFS,
+			.descriptor_bytes = sizeof(struct zsched_hw_descriptor),
+			.completion_bytes = sizeof(struct zsched_hw_completion),
+			.clock_hz = ZSCHED_CLOCK_HZ,
 		};
-		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
+		return copy_to_user(uarg, &i, sizeof(i)) ? -EFAULT : 0;
 	}
 	case ZSCHED_IOC_BUF_ALLOC: {
-		struct zsched_buf_req req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		ret = zsched_buf_alloc(zd, &req);
-		if (ret)
-			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		struct zsched_buf_req r; int ret;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		ret = zsched_buf_alloc(zd, &r);
+		if (ret) return ret;
+		if (copy_to_user(uarg, &r, sizeof(r))) {
+			struct zsched_buf_free_req f = { .handle = r.handle };
+			(void)zsched_buf_free(zd, &f); return -EFAULT;
+		}
+		return 0;
 	}
-	case ZSCHED_IOC_BUF_FREE:
-		return zsched_buf_free(zd, (u32)arg);
-
+	case ZSCHED_IOC_BUF_FREE: {
+		struct zsched_buf_free_req r;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		return zsched_buf_free(zd, &r);
+	}
 	case ZSCHED_IOC_BUF_SYNC: {
-		struct zsched_sync_req req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		return zsched_buf_sync(zd, &req);
+		struct zsched_sync_req r;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		return zsched_buf_sync(zd, &r);
+	}
+	case ZSCHED_IOC_QUEUE_CREATE: {
+		struct zsched_queue_create r; int ret;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		ret = zsched_queue_create(zd, &r);
+		if (ret) return ret;
+		return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
+	}
+	case ZSCHED_IOC_QUEUE_DESTROY: {
+		struct zsched_queue_destroy r;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		return zsched_queue_destroy(zd, &r);
+	}
+	case ZSCHED_IOC_QUEUE_CONTROL: {
+		struct zsched_queue_control r; int ret;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		ret = zsched_queue_control(zd, &r);
+		if (ret) return ret;
+		return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
 	}
 	case ZSCHED_IOC_SUBMIT: {
-		struct zsched_job job;
-
-		if (copy_from_user(&job, uarg, sizeof(job)))
-			return -EFAULT;
-		return zsched_submit(zd, &job);
+		struct zsched_submit r;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		return zsched_submit(zd, &r);
 	}
 	case ZSCHED_IOC_WAIT: {
-		struct zsched_wait_req req;
-		long rc;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		rc = wait_event_interruptible_timeout(
-			zd->wq, zd->completion_seq != req.seq,
-			msecs_to_jiffies(req.timeout_ms ?: 1000));
-		if (rc == 0)
-			return -ETIMEDOUT;
-		if (rc < 0)
-			return rc;
-		req.seq = zd->completion_seq;
-		req.status = zd->last_status;
-		req.complete_ns = zd->last_complete_ns;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		struct zsched_wait_req r; int ret;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		ret = zsched_wait(zd, &r);
+		if (ret) return ret;
+		return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
 	}
-	case ZSCHED_IOC_PREEMPT: {
-		struct zsched_preempt_req req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		ret = zsched_preempt(zd, &req);
-		if (ret)
-			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+	case ZSCHED_IOC_QUEUE_STATE: {
+		struct zsched_queue_state r; int ret;
+		if (copy_from_user(&r, uarg, sizeof(r))) return -EFAULT;
+		ret = zsched_queue_state(zd, &r);
+		if (ret) return ret;
+		return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
 	}
-	case ZSCHED_IOC_CTX_READ: {
-		struct zsched_ctx_req req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		return zsched_ctx_xfer(zd, &req, false);
-	}
-	case ZSCHED_IOC_CTX_WRITE: {
-		struct zsched_ctx_req req;
-
-		if (copy_from_user(&req, uarg, sizeof(req)))
-			return -EFAULT;
-		return zsched_ctx_xfer(zd, &req, true);
+	case ZSCHED_IOC_COUNTERS: {
+		struct zsched_counters c = {
+			.cycles = zsched_read_counter(zd, ZS_REG_CYCLES_LO),
+			.submitted = zsched_read_counter(zd, ZS_REG_CMD_SUBMITTED_LO),
+			.completed = zsched_read_counter(zd, ZS_REG_CMD_COMPLETED_LO),
+			.queue_stalls = zsched_read_counter(zd, ZS_REG_QUEUE_STALLS_LO),
+			.preemptions = zsched_read_counter(zd, ZS_REG_PREEMPTS_LO),
+			.restores = zsched_read_counter(zd, ZS_REG_RESTORES_LO),
+			.quiesce_failures = zsched_read_counter(zd, ZS_REG_QUIESCE_FAILS_LO),
+		};
+		return copy_to_user(uarg, &c, sizeof(c)) ? -EFAULT : 0;
 	}
 	default:
 		return -ENOTTY;
 	}
 }
 
-static int zsched_mmap(struct file *f, struct vm_area_struct *vma)
+static void zsched_vma_open(struct vm_area_struct *vma)
 {
-	struct zsched_dev *zd =
-		container_of(f->private_data, struct zsched_dev, misc);
+	struct zsched_buf *b = vma->vm_private_data;
+	atomic_inc(&b->maps);
+}
+static void zsched_vma_close(struct vm_area_struct *vma)
+{
+	struct zsched_buf *b = vma->vm_private_data;
+	atomic_dec_if_positive(&b->maps);
+}
+static const struct vm_operations_struct zsched_vm_ops = {
+	.open = zsched_vma_open, .close = zsched_vma_close,
+};
+
+static int zsched_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct zsched_dev *zd = container_of(file->private_data,
+					     struct zsched_dev, misc);
 	unsigned long handle = vma->vm_pgoff;
-	size_t len = vma->vm_end - vma->vm_start;
+	size_t length = vma->vm_end - vma->vm_start;
+	struct zsched_buf *b;
+	int ret;
 
-	if (handle >= ZSCHED_MAX_BUFS || !zd->bufs[handle].in_use)
-		return -EINVAL;
-	if (len > zd->bufs[handle].size)
-		return -EINVAL;
-
+	if (handle >= ZSCHED_MAX_BUFS) return -EINVAL;
+	mutex_lock(&zd->buf_lock);
+	b = &zd->bufs[handle];
+	if (!b->in_use || length > b->alloc_size) {
+		mutex_unlock(&zd->buf_lock); return -EINVAL;
+	}
 	vma->vm_pgoff = 0;
-	return dma_mmap_coherent(zd->dev, vma, zd->bufs[handle].cpu,
-				 zd->bufs[handle].dma, len);
+	ret = dma_mmap_coherent(zd->dev, vma, b->cpu, b->dma, b->alloc_size);
+	if (!ret) {
+		vma->vm_ops = &zsched_vm_ops;
+		vma->vm_private_data = b;
+		zsched_vma_open(vma);
+	}
+	mutex_unlock(&zd->buf_lock);
+	return ret;
 }
 
-static __poll_t zsched_poll(struct file *f, struct poll_table_struct *pt)
+static __poll_t zsched_poll(struct file *file, poll_table *wait)
 {
-	struct zsched_dev *zd =
-		container_of(f->private_data, struct zsched_dev, misc);
-
-	poll_wait(f, &zd->wq, pt);
-	if (readl(zd->regs + ZS_REG_STATUS) & ZS_STATUS_DONE)
-		return EPOLLIN | EPOLLRDNORM;
+	struct zsched_dev *zd = container_of(file->private_data,
+					     struct zsched_dev, misc);
+	u32 i;
+	poll_wait(file, &zd->event_wq, wait);
+	for (i = 0; i < ZSCHED_MAX_HW_QUEUES; i++) {
+		struct zsched_queue *q = &zd->queues[i];
+		if (READ_ONCE(q->allocated) &&
+		    readl(qreg(zd, i, ZS_QREG_CQ_PROD)) != READ_ONCE(q->cq_cons))
+			return EPOLLIN | EPOLLRDNORM;
+	}
 	return 0;
 }
 
-static const struct file_operations zsched_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = zsched_ioctl,
-	.compat_ioctl = compat_ptr_ioctl,
-	.mmap = zsched_mmap,
-	.poll = zsched_poll,
-	.llseek = no_llseek,
-};
+static void zsched_free_buffers(struct zsched_dev *zd)
+{
+	u32 i;
+	mutex_lock(&zd->buf_lock);
+	for (i = 0; i < ZSCHED_MAX_BUFS; i++) {
+		struct zsched_buf *b = &zd->bufs[i];
+		if (!b->in_use) continue;
+		dma_free_coherent(zd->dev, b->alloc_size, b->cpu, b->dma);
+		memset(b, 0, sizeof(*b));
+	}
+	mutex_unlock(&zd->buf_lock);
+}
 
-/* ------------------------------------------------------------------ */
-/* Probe / remove                                                      */
-/* ------------------------------------------------------------------ */
+static void zsched_free_queues(struct zsched_dev *zd)
+{
+	u32 i;
+	for (i = 0; i < ZSCHED_MAX_HW_QUEUES; i++) {
+		struct zsched_queue *q = &zd->queues[i];
+		mutex_lock(&q->lock);
+		if (q->allocated) {
+			writel(ZS_QCTRL_RESET, qreg(zd, i, ZS_QREG_CONTROL));
+			zsched_drop_queue_refs(zd, q);
+			dma_free_coherent(zd->dev, q->cq_bytes, q->cq, q->cq_dma);
+			dma_free_coherent(zd->dev, q->sq_bytes, q->sq, q->sq_dma);
+			kfree(q->pending);
+			q->allocated = false;
+		}
+		mutex_unlock(&q->lock);
+	}
+}
+
+static int zsched_open(struct inode *inode, struct file *file)
+{
+	struct zsched_dev *zd = container_of(file->private_data,
+					     struct zsched_dev, misc);
+	(void)inode;
+	if (atomic_cmpxchg(&zd->open_count, 0, 1)) return -EBUSY;
+	writel(~0u, zd->regs + ZS_REG_IRQ_STATUS);
+	return 0;
+}
+static int zsched_release_file(struct inode *inode, struct file *file)
+{
+	struct zsched_dev *zd = container_of(file->private_data,
+					     struct zsched_dev, misc);
+	(void)inode;
+	zsched_free_queues(zd);
+	zsched_free_buffers(zd);
+	atomic_set(&zd->open_count, 0);
+	return 0;
+}
+static const struct file_operations zsched_fops = {
+	.owner = THIS_MODULE, .open = zsched_open, .release = zsched_release_file,
+	.unlocked_ioctl = zsched_ioctl, .compat_ioctl = compat_ptr_ioctl,
+	.mmap = zsched_mmap, .poll = zsched_poll, .llseek = no_llseek,
+};
 
 static int zsched_probe(struct platform_device *pdev)
 {
 	struct zsched_dev *zd;
+	struct resource *resource;
+	u32 i;
 	int ret;
 
 	zd = devm_kzalloc(&pdev->dev, sizeof(*zd), GFP_KERNEL);
-	if (!zd)
-		return -ENOMEM;
-
+	if (!zd) return -ENOMEM;
 	zd->dev = &pdev->dev;
-	mutex_init(&zd->lock);
+	mutex_init(&zd->owner_lock);
 	mutex_init(&zd->buf_lock);
-	init_waitqueue_head(&zd->wq);
-	atomic_set(&zd->outstanding, 0);
-	zd->quota = 32;
-
-	zd->regs = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(zd->regs))
-		return PTR_ERR(zd->regs);
-
+	init_waitqueue_head(&zd->event_wq);
+	atomic_set(&zd->open_count, 0);
+	for (i = 0; i < ZSCHED_MAX_HW_QUEUES; i++) {
+		mutex_init(&zd->queues[i].lock);
+		init_waitqueue_head(&zd->queues[i].wq);
+	}
+	resource = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!resource || resource_size(resource) < ZS_REG_APERTURE_BYTES)
+		return -EINVAL;
+	zd->regs = devm_ioremap_resource(&pdev->dev, resource);
+	if (IS_ERR(zd->regs)) return PTR_ERR(zd->regs);
+	if (readl(zd->regs + ZS_REG_ID) != ZSCHED_HW_ID)
+		return dev_err_probe(&pdev->dev, -ENODEV,
+			"unsupported hardware id 0x%08x\n",
+			readl(zd->regs + ZS_REG_ID));
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+	if (ret) return ret;
 	zd->irq = platform_get_irq(pdev, 0);
-	if (zd->irq < 0)
-		return zd->irq;
-
+	if (zd->irq < 0) return zd->irq;
 	ret = devm_request_irq(&pdev->dev, zd->irq, zsched_isr, 0,
 			       ZSCHED_DRV_NAME, zd);
-	if (ret)
-		return ret;
-
-	/* Zynq-7000 AXI-HP masters are 32-bit. */
-	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
-	if (ret)
-		return ret;
-
+	if (ret) return ret;
 	zd->misc.minor = MISC_DYNAMIC_MINOR;
 	zd->misc.name = ZSCHED_DRV_NAME;
 	zd->misc.fops = &zsched_fops;
 	ret = misc_register(&zd->misc);
-	if (ret)
-		return ret;
-
+	if (ret) return ret;
 	platform_set_drvdata(pdev, zd);
-	writel(0xFFFFFFFF, zd->regs + ZS_REG_IRQ_STATUS);	/* clear stale */
-	writel(1, zd->regs + ZS_REG_IRQ_ENABLE);
-
-	dev_info(&pdev->dev, "zsched: hw id 0x%08x, abi %u\n",
-		 readl(zd->regs + ZS_REG_ID), ZSCHED_ABI_VERSION);
+	writel(~0u, zd->regs + ZS_REG_IRQ_STATUS);
+	writel(ZS_IRQ_VALID_MASK, zd->regs + ZS_REG_IRQ_ENABLE);
+	dev_info(&pdev->dev, "ABI %u, %u coherent queue pairs ready\n",
+		 ZSCHED_ABI_VERSION, ZSCHED_MAX_HW_QUEUES);
 	return 0;
 }
 
 static int zsched_remove(struct platform_device *pdev)
 {
 	struct zsched_dev *zd = platform_get_drvdata(pdev);
-	int i;
-
 	writel(0, zd->regs + ZS_REG_IRQ_ENABLE);
+	zsched_free_queues(zd);
+	zsched_free_buffers(zd);
 	misc_deregister(&zd->misc);
-
-	for (i = 0; i < ZSCHED_MAX_BUFS; i++)
-		if (zd->bufs[i].in_use)
-			zsched_buf_free(zd, i);
 	return 0;
 }
 
 static const struct of_device_id zsched_of_match[] = {
-	{ .compatible = "zsched,accel-shell-1.0" },
-	{ }
+	{ .compatible = "zsched,queue-shell-3.0" }, { }
 };
 MODULE_DEVICE_TABLE(of, zsched_of_match);
-
 static struct platform_driver zsched_driver = {
-	.probe = zsched_probe,
-	.remove = zsched_remove,
-	.driver = {
-		.name = ZSCHED_DRV_NAME,
-		.of_match_table = zsched_of_match,
-	},
+	.probe = zsched_probe, .remove = zsched_remove,
+	.driver = { .name = ZSCHED_DRV_NAME, .of_match_table = zsched_of_match },
 };
 module_platform_driver(zsched_driver);
-
 MODULE_AUTHOR("Galen Mui");
-MODULE_DESCRIPTION("zsched preemptible accelerator shell driver (Zynq-7000)");
+MODULE_DESCRIPTION("zsched ABI-v3 coherent queue accelerator driver");
 MODULE_LICENSE("GPL v2");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("0.3.0");

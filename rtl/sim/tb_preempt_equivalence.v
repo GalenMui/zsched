@@ -320,9 +320,12 @@ module tb_preempt_equivalence;
         pause_req = 1'b0;
 
         $display("=== %0d checks, %0d error(s) ===", checks, errors);
-        if (errors == 0) $display("PASS");
-        else             $display("FAILED");
-        $finish;
+        if (errors == 0) begin
+            $display("PASS");
+            $finish;
+        end else begin
+            $fatal(1, "FAILED");
+        end
     end
 
 endmodule

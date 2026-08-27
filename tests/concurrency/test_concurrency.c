@@ -235,6 +235,108 @@ ZST_CASE(submit_and_suspend_race)
     teardown();
 }
 
+/* ------------------------------------------------------------------ */
+
+#define NCANCEL_JOBS 128
+
+typedef struct {
+    zs_event_t *events[NCANCEL_JOBS];
+    atomic_uint published;
+    atomic_int failures;
+    atomic_int completed;
+    atomic_int cancelled;
+} cancel_race_t;
+
+static void *cancel_churn(void *arg)
+{
+    cancel_race_t *c = arg;
+    unsigned int i;
+
+    for (i = 0; i < NCANCEL_JOBS; i++) {
+        zs_status_t cancel_rc;
+        zs_status_t wait_rc;
+
+        while (atomic_load_explicit(&c->published, memory_order_acquire) <= i) {
+            sleep_us(50);
+        }
+
+        cancel_rc = zs_event_cancel(c->events[i]);
+        if (cancel_rc != ZS_OK && cancel_rc != ZS_ERR_STATE) {
+            atomic_fetch_add(&c->failures, 1);
+        }
+
+        wait_rc = zs_event_wait(c->events[i], 30ULL * 1000000000ULL);
+        if (wait_rc == ZS_ERR_CANCELLED) {
+            atomic_fetch_add(&c->cancelled, 1);
+        } else if (wait_rc == ZS_OK) {
+            /* Completion may win the documented best-effort cancel race. */
+            atomic_fetch_add(&c->completed, 1);
+        } else {
+            atomic_fetch_add(&c->failures, 1);
+        }
+        zs_event_release(c->events[i]);
+    }
+    return NULL;
+}
+
+ZST_CASE(submit_and_cancel_race)
+{
+    zs_queue_config_t qc;
+    zs_queue_t *q = NULL;
+    zs_job_desc_t job;
+    zs_queue_stats_t s;
+    cancel_race_t c;
+    pthread_t canceller;
+    unsigned int i;
+
+    setup("fifo");
+    zs_queue_config_init(&qc);
+    qc.accelerator = "sim_vector";
+    qc.capacity = 64;
+    ZST_CHECK_OK(zs_queue_create(dev, &qc, &q));
+
+    memset(&c, 0, sizeof(c));
+    atomic_init(&c.published, 0);
+    atomic_init(&c.failures, 0);
+    atomic_init(&c.completed, 0);
+    atomic_init(&c.cancelled, 0);
+
+    zs_job_desc_init(&job);
+    job.opcode = ZS_SIM_OP_COPY;
+    job.hints.work_units = 64 * 1024;
+
+    ZST_CHECK_EQ_I(pthread_create(&canceller, NULL, cancel_churn, &c), 0);
+    for (i = 0; i < NCANCEL_JOBS; i++) {
+        zs_status_t rc;
+
+        do {
+            rc = zs_submit(q, &job, &c.events[i]);
+            if (rc == ZS_ERR_BUSY) sleep_us(50);
+        } while (rc == ZS_ERR_BUSY);
+
+        if (rc != ZS_OK) {
+            atomic_fetch_add(&c.failures, 1);
+            c.events[i] = NULL;
+        }
+        atomic_store_explicit(&c.published, i + 1, memory_order_release);
+    }
+    (void)pthread_join(canceller, NULL);
+
+    ZST_CHECK_OK(zs_queue_wait_idle(q, 30ULL * 1000000000ULL));
+    ZST_CHECK_OK(zs_queue_get_stats(q, &s));
+    ZST_CHECK_EQ_I(atomic_load(&c.failures), 0);
+    ZST_CHECK(atomic_load(&c.cancelled) > 0);
+    ZST_CHECK_EQ_I(atomic_load(&c.completed) + atomic_load(&c.cancelled),
+                   NCANCEL_JOBS);
+    ZST_CHECK_EQ_I(s.completed + s.cancelled + s.failed + s.timedout,
+                   s.submitted);
+    ZST_CHECK_EQ_I(s.pending, 0);
+    ZST_CHECK_EQ_I(s.inflight, 0);
+
+    ZST_CHECK_OK(zs_queue_destroy(q));
+    teardown();
+}
+
 typedef struct {
     zs_event_t *ev;
     zs_status_t rc;
@@ -337,6 +439,7 @@ int main(void)
     ZST_RUN(multi_client_weighted_fair);
     ZST_RUN(multi_client_aging);
     ZST_RUN(submit_and_suspend_race);
+    ZST_RUN(submit_and_cancel_race);
     ZST_RUN(concurrent_waiters_on_one_event);
     ZST_RUN(policy_swap_while_running);
     ZST_SUITE_END();

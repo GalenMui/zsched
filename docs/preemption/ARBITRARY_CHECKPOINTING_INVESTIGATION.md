@@ -7,17 +7,19 @@ capture rather than a dismissal.
 
 **Summary of position:** arbitrary-cycle capture via configuration readback is
 *plausible on our exact device* and is **retained as an experimental extension**.
-It is **not** the primary mechanism, for a measured reason: our RTL-native
-context export costs 72 bytes and sub-microsecond transfer, whereas the published
-readback figure is 62.2 µs **per frame**. That is not a difficulty judgement —
-it is a ~100× cost difference in the mechanism we can measure today.
+It is **not** the primary mechanism because the named architectural payload is
+only 16 bytes (80 bytes with its runtime envelope), whereas the published
+readback figure is 62.2 µs **per frame**. The size comparison is concrete; a
+physical ZSCHED transfer time is not yet measured.
 
 ---
 
 ## 1. What "arbitrary-cycle" would buy us
 
 Our implemented Lv3b stops at **chunk boundaries**. Preemption latency is
-therefore bounded by chunk length (measured: ≤ 64 cycles ≈ 640 ns at 100 MHz).
+therefore bounded by chunk length. With continuous input the RTL bound is 64
+cycles; the measurement shell's feeder makes its conservative declared bound
+4224 cycles (42.24 µs at 100 MHz).
 Arbitrary-cycle capture would remove that bound entirely and, more importantly,
 would let us checkpoint accelerators **we did not instrument** — third-party IP,
 HLS output, or a design whose source we do not control.
@@ -131,17 +133,17 @@ blocker, not a technical refutation, and it is tracked as action **A-2**.
 
 ## 5. Why this is an extension rather than the primary mechanism
 
-This is the substantive engineering judgement, and it rests on measurements we
-have actually taken:
+This is the substantive engineering judgement, separating implemented facts
+from published comparison data:
 
 | | RTL-native export (implemented) | Configuration readback (extension) |
 | --- | --- | --- |
-| Context size | **72 bytes** measured | ≥ 404 B **per frame**, many frames per accelerator |
-| Transfer cost | sub-µs over AXI4-Lite | **62.2 µs / frame** (EPOCH, same device) |
-| Area cost | **24 LUTs / 41 FFs** for the controller | ICAP controller + clock gating, or PS-side PCAP |
-| Granularity | chunk boundary (≤ 640 ns measured) | arbitrary cycle |
+| Context size | **16 B raw / 80 B envelope**, layout-tested | ≥ 404 B **per frame**, many frames per accelerator |
+| Transfer cost | pending PYNQ measurement | **62.2 µs / frame** (EPOCH, same device) |
+| Area cost | queue-manager OOC: 5,726 LUT / 6,054 FF / 0 BRAM; vendor transport reported separately | ICAP controller + clock gating, or PS-side PCAP |
+| Granularity | 64-word boundary; 64-cycle no-backpressure bound | arbitrary cycle |
 | Generality | **requires instrumented RTL** | works on **uninstrumented** IP |
-| Verifiable today | **yes** — simulated and routed | no — needs the board |
+| Verifiable today | mock + directed RTL + formal; no HIL | no — needs the board |
 | Toolchain risk | none | depends on undocumented/uncertain behaviour |
 
 The two mechanisms are **complementary, not competing**: one is fast and
@@ -177,9 +179,12 @@ hard half and is the part EPOCH's abstract says least about.
 
 ## 7. Honest status
 
-- **Implemented and demonstrated:** chunk-boundary Lv3b with exact resumption,
-  72-byte context, verified bit-exact in host tests and RTL simulation, routed on
-  `xc7z020clg400-1`.
+- **Implemented and demonstrated board-independently:** chunk-boundary Lv3b with
+  exact resumption, 16-byte raw/80-byte envelope context, verified bit-exact in
+  mock runtime and RTL simulation with formal controller properties.
+- **Physically implemented, not board-tested:** corrected full-shell and PS/PL
+  overlay route at 100 MHz with zero DRC violations; the PYNQ transaction is
+  pending because the board is unreachable.
 - **Not implemented:** arbitrary-cycle capture, in any form.
 - **Not reproduced:** EPOCH — no artifact exists to reproduce.
 - **Not refuted:** arbitrary-cycle capture on this device. The evidence points

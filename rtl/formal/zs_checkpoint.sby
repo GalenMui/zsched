@@ -1,0 +1,23 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 10
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv zs_preempt_ctrl.v
+read -formal -sv zs_accel_scan.v
+read -formal -sv zs_checkpoint_formal.sv
+prep -top zs_checkpoint_formal
+
+[files]
+../shell/zs_preempt_ctrl.v
+../accelerators/zs_accel_scan.v
+zs_checkpoint_formal.sv

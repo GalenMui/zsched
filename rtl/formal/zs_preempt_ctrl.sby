@@ -1,0 +1,21 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 12
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv zs_preempt_ctrl.v
+read -formal -sv zs_preempt_ctrl_formal.sv
+prep -top zs_preempt_ctrl_formal
+
+[files]
+../shell/zs_preempt_ctrl.v
+zs_preempt_ctrl_formal.sv

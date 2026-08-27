@@ -1,8 +1,10 @@
 # Architecture Decision Record
 
-**Status:** `designed`. Decision made on evidence from `ENVIRONMENT_EVIDENCE.md`,
-`ZYNQ_CAPABILITY_AUDIT.md`, and `XSCHED_DEEP_DIVE.md`.
-**Date:** 2026-07-28.
+**Status:** decision `implemented` and extended to the ABI-v3 queue-driven
+subsystem (four hardware queues, coherent SQ/CQ rings, AXI descriptor/completion
+engine, per-queue tagged checkpoint slots); queue manager routes OOC but misses
+100 MHz; board validation pending. Original decision 2026-07-28; v2 physical
+build 2026-08-03; v3 queue integration 2026-08-25.
 
 ---
 
@@ -12,9 +14,9 @@ Five facts from the research phase constrain every option:
 
 - **F1 — The board is unreachable** (E-4, E-5). No JTAG, no network route. Any architecture whose
   first working milestone requires the board delivers nothing today.
-- **F2 — The toolchain is fully proven for this part** (E-1, E-3): a routed 100 MHz PYNQ-Z2
-  bitstream already exists on this host. RTL and synthesis work is *low* risk; board work is
-  *blocked* risk. These are different risks and should be scheduled differently.
+- **F2 — The toolchain can target this part** (E-1, E-3): ZSCHED's integrated
+  PYNQ-Z2 overlay now routes at 100 MHz with zero DRC violations. This removes
+  physical tool risk but is not board-execution evidence.
 - **F3 — Cache maintenance is privileged**, but coherent-allocation and ACP escape routes exist
   (audit §5). A kernel module is therefore a *performance* decision, not a *feasibility* gate.
 - **F4 — Lv2 is only meaningful if a real hwQueue exists in PL** (audit §4). Without a PL-side
@@ -185,12 +187,15 @@ The decision implies this order, chosen so that **F1 blocks as little as possibl
 1. **Stage 2 — host runtime + policies + simulated backend.** Fully testable natively with
    ASan/UBSan/TSan. Deterministic simulated accelerator with programmable safe-point behaviour.
    *No board needed.* This exercises Lv1 and the entire policy subsystem.
-2. **Stage 3/5 RTL, partially implemented.** `zs_preempt_ctrl` and the stateful
-   `zs_accel_scan` safe-point/context path are simulated and routed. The
-   descriptor fetcher and additional accelerator classes were not built, so Lv2
-   remains degenerate and the intended shell is incomplete.
-3. **Stage 4 — multi-client, cancellation, shutdown.** Host-side. *No board needed.*
-4. **Stage 6+ — board bring-up, kernel driver, real measurement.** Gated on A-2.
+2. **Stage 3/5 RTL and physical overlay.** Controller, stateful datapath,
+   AXI4-Lite protocol, input BRAM, context/result path, IRQ, and error/reset
+   handling pass directed simulation and formal checks. The full overlay routes
+   at 100 MHz with zero DRC violations. Descriptor fetch is a non-goal, so Lv2
+   remains degenerate.
+3. **Stage 4 — multi-client, cancellation, shutdown.** Host-side and tested.
+4. **Stage 6 — driver and real backend.** Source and injected transport path
+   implemented; target kernel compile/load and PYNQ execution remain gated on
+   A-2/A-3.
 
 The one thing this ordering cannot produce without the board is **board-measured numbers**. Per
 charter §12.4 those will be reported as `simulated` / `synthesized` / `routed` until E-4 is fixed,
@@ -200,7 +205,7 @@ and never as `board-tested`.
 
 | Risk | Mitigation |
 | --- | --- |
-| Board never becomes available → no hardware results | RTL results still reportable as `routed` + cycle-accurate simulation; the contribution (Lv3b mechanism, area, cycle costs) survives. Stated as a threat to validity. |
+| Board never becomes available → no hardware results | Mock/RTL/formal establish semantics and Vivado establishes area/timing/DRC only. Physical checkpoint latency and HIL remain omitted rather than inferred. |
 | Simulated backend flatters the scheduler | Simulated backend is calibrated against RTL cycle counts, and is never the sole evidence for a preemption claim. |
 | PL shell area crowds out accelerators | Utilisation measured at Stage 3 before committing to Stage 8 multi-accelerator. |
 | Lv3b context proves larger than expected for the deep-pipeline accelerator | That is a *result*, not a failure — the context-size/latency tradeoff is an explicit study (charter §8.4). |

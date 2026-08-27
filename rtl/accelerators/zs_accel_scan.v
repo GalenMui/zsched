@@ -20,6 +20,7 @@
 // Safe points are chunk boundaries. Within a chunk the accumulator is being
 // updated and is NOT stable; between chunks it is.
 
+`timescale 1ns / 1ps
 `default_nettype none
 
 module zs_accel_scan #(
@@ -70,6 +71,7 @@ module zs_accel_scan #(
     reg [63:0]      accum;
     reg [31:0]      crc;
     reg [IDX_W-1:0] index;
+    reg             index_resetn;
     reg [IDX_W-1:0] limit;
     reg [1:0]       op_r;
     reg [CHUNK_LOG-1:0] chunk_cnt;
@@ -115,11 +117,35 @@ module zs_accel_scan #(
         end
     endfunction
 
+    /* index directly addresses the shell BRAM, so it must not itself have an
+     * asynchronous set/reset (Vivado REQP-1839).  active/busy and the
+     * controller validity state still clear asynchronously; index follows on
+     * the next clock through this synchronously consumed reset state. */
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            index_resetn <= 1'b0;
+        else
+            index_resetn <= 1'b1;
+    end
+
+    always @(posedge clk) begin
+        if (ctx_clear) begin
+            index <= {IDX_W{1'b0}};
+        end else if (ctx_load) begin
+            index <= ctx_index_i;
+        end else if (start && issue_en) begin
+            index <= {IDX_W{1'b0}};
+        end else if (!index_resetn) begin
+            index <= {IDX_W{1'b0}};
+        end else if (active && (index < limit) && may_consume && s_valid) begin
+            index <= index + {{(IDX_W-1){1'b0}}, 1'b1};
+        end
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             accum     <= 64'd0;
             crc       <= 32'hFFFFFFFF;
-            index     <= {IDX_W{1'b0}};
             limit     <= {IDX_W{1'b0}};
             op_r      <= 2'd0;
             chunk_cnt <= {CHUNK_LOG{1'b0}};
@@ -130,23 +156,33 @@ module zs_accel_scan #(
             done <= 1'b0;
 
             if (ctx_clear) begin
-                // Lv3a abort: discard everything and restart from scratch.
+                // Abort releases the physical slot. A later restore supplies
+                // both the payload context and command registers again.
                 accum     <= 64'd0;
                 crc       <= 32'hFFFFFFFF;
-                index     <= {IDX_W{1'b0}};
+                limit     <= {IDX_W{1'b0}};
                 chunk_cnt <= {CHUNK_LOG{1'b0}};
+                active    <= 1'b0;
+                busy      <= 1'b0;
             end else if (ctx_load) begin
                 // Lv3b restore: reinstate the exact state we exported. This is
                 // the single assignment that separates resumption from restart.
                 accum     <= ctx_accum_i;
                 crc       <= ctx_crc_i;
-                index     <= ctx_index_i;
-                chunk_cnt <= {CHUNK_LOG{1'b0}};
-            end else if (start) begin
                 limit     <= total;
                 op_r      <= opcode;
-                active    <= 1'b1;
-                busy      <= 1'b1;
+                chunk_cnt <= {CHUNK_LOG{1'b0}};
+                active    <= (ctx_index_i < total);
+                busy      <= (ctx_index_i < total);
+            end else if (start && issue_en) begin
+                // Every fresh command starts from architectural reset state;
+                // this is required for correct back-to-back jobs.
+                accum     <= 64'd0;
+                crc       <= 32'hFFFFFFFF;
+                limit     <= total;
+                op_r      <= opcode;
+                active    <= (total != {IDX_W{1'b0}});
+                busy      <= (total != {IDX_W{1'b0}});
                 chunk_cnt <= {CHUNK_LOG{1'b0}};
             end else if (active) begin
                 if (index >= limit) begin
@@ -162,8 +198,6 @@ module zs_accel_scan #(
                     end else if (op_r == OP_CRC) begin
                         crc <= crc32_step(crc, s_data);
                     end
-                    index <= index + {{(IDX_W-1){1'b0}}, 1'b1};
-
                     if (chunk_cnt == (CHUNK[CHUNK_LOG-1:0] - 1)) begin
                         chunk_cnt <= {CHUNK_LOG{1'b0}};
                     end else begin

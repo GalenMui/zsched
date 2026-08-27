@@ -4,17 +4,16 @@
  */
 
 #include "sim.h"
-#include "zsched/backend.h"
-
-#ifdef ZS_WITH_MMIO
-const zs_backend_ops_t *zs_backend_mmio(void);
+#if ZS_WITH_MMIO
+#include "mmio.h"
 #endif
+#include "zsched/backend.h"
 
 void zs_backend_register_builtin(void)
 {
     /* Idempotent: a duplicate registration returns ZS_ERR_BUSY, ignored. */
     (void)zs_backend_register(zs_backend_sim());
-#ifdef ZS_WITH_MMIO
+#if ZS_WITH_MMIO
     (void)zs_backend_register(zs_backend_mmio());
 #endif
 }

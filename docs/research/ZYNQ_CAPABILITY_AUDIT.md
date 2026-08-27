@@ -11,7 +11,7 @@ Every mechanism below is classified per charter §2.5:
 | **RTL** | Supported, requires custom RTL |
 | **KRN** | Supported, requires kernel work |
 | **TC** | Requires toolchain modification |
-| **SIM** | Supported only in simulation today |
+| **SIM** | A simulation-only mechanism |
 | **UNC** | Uncertain — requires a feasibility experiment |
 | **NO** | Unsupported, with documented reason |
 
@@ -54,7 +54,7 @@ on-chip context storage. Context of any size must spill to DDR.
 | PL→PS interrupts (IRQ_F2P, 16 lines) | **DS** | Routed to GIC. The completion-notification path. |
 | `/dev/mem` MMIO from user space | **DS** | What PYNQ uses. Works, but no IRQ delivery and no protection. |
 | **UIO** (`uio_pdrv_genirq`) — MMIO + **blocking IRQ via `read()`** | **DS** | In-tree driver; needs a device-tree node. Gives user-space interrupt delivery *without writing a kernel module*. **This is the single most important enabler for a user-space runtime.** |
-| Custom character driver (`ioctl`/`mmap`/`poll`) | **KRN** | Feasible; needs kernel headers matching the board's kernel — blocked on A-2/A-3. |
+| Custom character driver (`ioctl`/`mmap`/`poll`) | **KRN** | ABI-v2 source and an injected userspace transport are implemented. Compilation against the exact PYNQ 3.0.1 kernel, module load, and board transactions remain blocked on A-2/A-3. |
 | VFIO | **NO** | VFIO platform-device support requires an SMMU/IOMMU for safe DMA. **Zynq-7000 has no IOMMU** on the PS-PL path. `vfio-platform` with `enable_unsafe_noiommu_mode` is possible but offers no isolation over UIO. Documented reason: no IOMMU. |
 | CMA / `dma_alloc_coherent` | **KRN** | Standard. PYNQ's `allocate()` is a CMA wrapper exposing a physical address. |
 | **udmabuf / PYNQ `pynq.allocate`** | **DS** | Gives physically-contiguous, DMA-capable buffers with known physical addresses from user space. |
@@ -162,9 +162,11 @@ Escape routes, all viable:
 - **(iii) Kernel driver exposing explicit sync ioctls** — `DMA_BUF_IOCTL_SYNC`-style. Full control,
   best performance, requires KRN work.
 
-**Decision input:** a user-space-only v1 is viable **if and only if** it uses (i) or (ii). Both are
-available. This means the project can reach a working end-to-end system without a kernel module,
-and add the kernel module later for performance — which suits the board-blocked situation.
+**Ticket-6 decision:** the minimal backend uses (i) through a custom character
+driver: `dma_alloc_coherent`, driver-owned `mmap`, and bounded PIO into the
+shell's input BRAM. UIO remains a possible future control-only transport, but it
+does not supply this buffer contract by itself. The driver source is mock-tested;
+target-kernel compilation and board validation remain pending.
 
 ---
 
@@ -193,12 +195,12 @@ classic way these projects end up unable to substantiate their claims.
 | --- | --- |
 | Build and route a PS+PL design for XC7Z020 | **DS, measured** (E-1, E-3) |
 | AXI4-Lite control + AXI-Stream/HP data | **DS, measured** (E-3) |
-| User-space MMIO + interrupts without a kernel module | **DS** via UIO |
+| User-space MMIO + interrupts without a kernel module | **DS** via UIO, retained as an alternative rather than the Ticket-6 path |
 | Cache-coherent host buffers without a kernel module | **DS** via coherent alloc or ACP |
 | Lv1 preemption (block launch) | **DS** — pure host-side software |
 | Lv2 preemption (deactivate hwQueue) | **RTL** — requires a real PL-side descriptor fetcher (§4 option A) |
-| Lv3a preemption (interrupt + restart) | **RTL**, modest — abort + relaunch from command log |
-| **Lv3b preemption (interrupt + true context save/restore)** | **RTL**, the core contribution — needs safe-point FSM + context export/import over AXI |
+| Lv3a preemption (interrupt + restart) | **RTL**, source and board-independent tests implemented — abort + relaunch from command log |
+| **Lv3b preemption (interrupt + true context save/restore)** | **RTL**, ABI/backend/shell source, board-independent tests, and routed overlay implemented; board validation pending |
 | Arbitrary-cycle capture via config readback | **UNC** — F-4, F-5; extension only, not the primary path |
 | Partial reconfiguration | **UNC (licence)** — F-7; extension |
 | Board-level measurement of any of the above | **BLOCKED** — E-4 |

@@ -1,5 +1,6 @@
 # Build output
 build/
+build-verify/
 _build/
 out/
 *.o
@@ -42,6 +43,13 @@ hw_handoff/
 obj_dir/
 work/
 xsim.dir/
+rtl/formal/zs_checkpoint/
+rtl/formal/zs_checkpoint_prove/
+rtl/formal/zs_checkpoint_cover/
+rtl/formal/zs_checkpoint_bmc/
+rtl/formal/zs_preempt_ctrl/
+rtl/formal/zs_preempt_ctrl_prove/
+rtl/formal/zs_preempt_ctrl_cover/
 *.jou.bak
 
 # Coverage / profiling / sanitizers
@@ -58,6 +66,15 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# Local-only working docs (not part of the published architecture snapshot)
+INTERVIEW_GUIDE.md
+AGENTS.md
+AGENT.md
+agent.md
+CLAUDE.md
+claude.md
+.claude/
 
 # Editors / OS
 .vscode/

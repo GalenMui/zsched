@@ -538,6 +538,25 @@ ZST_CASE(cancellation_while_pending_is_immediate)
     teardown();
 }
 
+ZST_CASE(cancellation_while_running_releases_hardware)
+{
+    zs_event_t *ev;
+    zs_queue_stats_t s;
+    struct timespec ts = { 0, 10 * 1000 * 1000L };
+
+    setup(FAULT_NEVER_COMPLETES);
+    ev = submit_one(0);
+    (void)nanosleep(&ts, NULL); /* let the worker cross the launch boundary */
+    ZST_CHECK_OK(zs_event_cancel(ev));
+    ZST_CHECK_EQ_I(zs_event_wait(ev, 5ULL * 1000000000ULL), ZS_ERR_CANCELLED);
+    zs_event_release(ev);
+
+    ZST_CHECK_OK(zs_queue_get_stats(q, &s));
+    ZST_CHECK_EQ_I(s.cancelled, 1);
+    ZST_CHECK_EQ_I(s.inflight, 0);
+    teardown();
+}
+
 int main(void)
 {
     ZST_CHECK_OK(zs_backend_register(&fault_ops));
@@ -553,5 +572,6 @@ int main(void)
     ZST_RUN(duplicate_completion_is_ignored);
     ZST_RUN(allocation_failure_is_reported_not_crashed);
     ZST_RUN(cancellation_while_pending_is_immediate);
+    ZST_RUN(cancellation_while_running_releases_hardware);
     ZST_SUITE_END();
 }

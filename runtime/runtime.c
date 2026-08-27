@@ -433,6 +433,7 @@ zs_status_t zs_device_open(zs_runtime_t *rt, const char *name,
     void *priv = NULL;
     size_t i;
     zs_status_t rc = ZS_ERR_NOT_FOUND;
+    zs_status_t probe_error = ZS_ERR_NOT_FOUND;
     const zs_backend_ops_t *chosen = NULL;
 
     if (rt == NULL || name == NULL || out == NULL) return ZS_ERR_INVALID_ARG;
@@ -446,8 +447,11 @@ zs_status_t zs_device_open(zs_runtime_t *rt, const char *name,
             chosen = ops;
             break;
         }
+        if (rc != ZS_ERR_NOT_FOUND && probe_error == ZS_ERR_NOT_FOUND) {
+            probe_error = rc;
+        }
     }
-    if (chosen == NULL) return ZS_ERR_NOT_FOUND;
+    if (chosen == NULL) return probe_error;
 
     dev = calloc(1, sizeof(*dev));
     if (dev == NULL) {

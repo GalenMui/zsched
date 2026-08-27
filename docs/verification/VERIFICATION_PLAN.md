@@ -1,134 +1,128 @@
-# Verification Plan
+# Verification plan and current evidence
 
-**Status:** `implemented` for the host runtime and the RTL equivalence check;
-`designed` for the formal properties.
+**Status (2026-08-26):** the retained-log sweep covers every implemented
+board-independent gate. The ABI-v3 queue manager now routes OOC at 100 MHz after
+architectural pipelining. The integrated PS7/HP0/HP1/DataMover design is signed
+off separately by `make overlay`; none of this evidence is board execution.
+Unsuppressed logs are in `build/evidence/`. Target kernel compilation and HIL
+remain pending and are never inferred from simulation or implementation.
 
-Every invariant below has an ID that is cited from the code that enforces it and
-the test that checks it, so a reader can trace a claim to its evidence.
+## 1. Invariants
 
----
-
-## 1. Scheduler and runtime invariants
-
-| ID | Invariant | Enforced by | Checked by | Status |
-| --- | --- | --- | --- | --- |
-| **V-1** | A command's context belongs to exactly one command on one accelerator; a foreign context is rejected, never silently accepted | `sim_restore()` magic/version/accel/cmd-id checks | `test_preemption.c: interleaved_queues_do_not_corrupt_each_other`, `test_faults.c: rejected_restore_fails_the_command_loudly` | **pass** |
-| **V-2** | Terminal states are absorbing: no completed job returns to a runnable state | `zs_cmd_transition_valid()` | `test_state.c: terminal_states_are_absorbing` (exhaustive over all state pairs) | **pass** |
-| **V-3** | Every accepted command reaches a terminal state — completed, cancelled, failed or timed out | `queue_retire()`, timeout sweep, `zs_queue_destroy()` | `test_state.c: every_live_state_can_reach_a_terminal` (reachability over the transition relation), `test_runtime.c: stats_are_populated_and_balanced`, `test_concurrency.c` (all policies) | **pass** |
-| **V-4** | No duplicate completion is counted | poller matches completions against the in-flight list and drops strays | `test_faults.c: duplicate_completion_is_ignored` | **pass** |
-| **V-5** | Queue accounting is balanced: `completed + cancelled + failed + timedout == submitted`, and `pending == inflight == 0` at idle | `queue_retire()` | asserted in every concurrency and fault case | **pass** |
-| **V-6** | A paused accelerator cannot mutate exported context (**INV-CTX-STABLE**) | `issue_en` gating in `zs_accel_scan`, `S_QUIESCED` in `zs_preempt_ctrl` | `tb_preempt_equivalence.v` samples the context every cycle while `quiesced` | **pass** |
-| **V-7** | Under a starvation-free policy, no queue waits forever unless the system is permanently overloaded | `aging` policy boosts effective priority with waiting time | `test_policy.c: aging_defeats_starvation`; `test_concurrency.c` asserts every client completes work under every policy | **pass** |
-| **V-8** | Cancellation cannot free buffers still used by hardware | buffer refcounting; `zs_buffer_free()` returns `ZS_ERR_BUSY` while pinned | `test_runtime.c: bounded_queue_applies_backpressure` | **pass** |
-| **V-9** | Bounded queues stay bounded: excess submissions are refused, not buffered | fixed-size `zs_cmd_pool_t` | `test_runtime.c: bounded_queue_applies_backpressure`, `test_container.c: pool_is_bounded_and_balanced` | **pass** |
-| **V-10** | A backend's error is propagated to the caller, not flattened or swallowed | status passed through `queue_retire()` | `test_faults.c` (launch failure → `ZS_ERR_IO`, accelerator fault → `ZS_ERR_FAULT`) | **pass** |
-| **V-11** | Preemption preserves results exactly at Lv3b | safe-point protocol + context export/import | `test_preemption.c` (host, stateful sum + CRC), `tb_preempt_equivalence.v` (RTL, 14 stride sweeps) | **pass** |
-| **V-12** | A claimed preemption actually happened | tests assert `preemptions > 0` and `restores > 0`, not just correct output | `test_preemption.c`, `tb_preempt_equivalence.v` (`preempt_count == 0` is a failure) | **pass** |
-
-**V-12 deserves emphasis.** A preemption test that only checks the output can
-pass vacuously if nothing was ever preempted — which is exactly the failure mode
-charter §12.4 warns about ("do not claim preemption when the mechanism merely
-waits for normal completion"). Every preemption test therefore asserts the
-mechanism fired, and the RTL testbench fails a stride whose `preempt_count` is
-zero even when the checksum is right.
-
----
-
-## 2. Test inventory
-
-| Suite | Cases | What it covers |
+| ID | Invariant | Evidence |
 | --- | --- | --- |
-| `tests/unit/test_state.c` | 9 | Command state machine, exhaustively; enum totality; config defaults |
-| `tests/unit/test_policy.c` | 18 | All 11 policies, deterministically, without hardware; overflow and adversarial-hint edges |
-| `tests/unit/test_container.c` | 9 | Bounded pool accounting, intrusive list, overflow helpers |
-| `tests/integration/test_runtime.c` | 11 | Discovery, submission, stats, lifecycle ordering, capability clamping, event refcounting |
-| `tests/integration/test_preemption.c` | 8 | All four levels; stateful and stateless; repeated and interleaved preemption |
-| `tests/concurrency/test_concurrency.c` | 8 | 6 clients × 5 policies; submit/suspend races; concurrent waiters; live policy swap |
-| `tests/fault_injection/test_faults.c` | 10 | 8 injected fault classes against a hostile backend |
-| `rtl/sim/tb_preempt_equivalence.v` | 15 | RTL preemption equivalence at 14 preemption strides + idle quiesce |
+| V-1 | Context belongs to one command/accelerator/opcode/length and is intact. | 80-byte envelope validation; corrupted-accumulator test rejects before driver restore. |
+| V-2 | Terminal command states are absorbing. | Exhaustive state-pair unit test. |
+| V-3 | Every accepted command terminates. | timeout and active-cancel poller sweep; fault/concurrency accounting. |
+| V-4 | Duplicate/stale completions do not retire another command. | in-flight ID match; duplicate completion fault; driver sequence reset on open. |
+| V-5 | Queue terminal accounting balances submissions. | runtime, fault, and concurrency suites. |
+| V-6 | Context is immutable while continuously quiesced. | legacy and AXI RTL tests; checkpoint BMC. |
+| V-7 | Starvation-free policies eventually select waiting work when feasible. | aging/policy and multi-client concurrency tests. |
+| V-8 | Buffers cannot be freed while runtime or driver owns them. | runtime pin tests; driver refs/maps audit. |
+| V-9 | Host and physical queues remain bounded. | pool/backpressure tests and depth-1 backend test. |
+| V-10 | Specific backend/driver errors reach the event caller. | launch, device fault, timeout, bad opcode, bad ABI, restore rejection. |
+| V-11 | Lv3b resumes without repeated/skipped work. | sum and CRC directed RTL; mock abort erases live state before validated restore. |
+| V-12 | A claimed preemption actually occurred. | preempt and restore counts are mandatory in mock/RTL/HIL tool. |
 
-**Total: ~900 host checks + 15 RTL checks, all passing.**
+The mock is deliberately non-vacuous: checkpoint is followed by ABORT, which
+erases the fake device's accumulator/index. The final answer can match only if
+the saved context is written back.
 
----
+## 2. Automated inventory
 
-## 3. Sanitizers and static analysis
-
-| Tool | Configuration | Status |
+| Gate | Coverage | Current result |
 | --- | --- | --- |
-| AddressSanitizer + UBSan | `-DZS_SANITIZE_ADDRESS=ON` | **clean, all 7 suites** |
-| ThreadSanitizer | `-DZS_SANITIZE_THREAD=ON` | **clean, all 7 suites** (requires `setarch -R`; see §3.1) |
-| Warnings-as-errors | `-Wall -Wextra -Werror -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wredundant-decls -Wvla -Wformat=2` | **clean** |
-| Verilator lint | `make lint` | pending |
-| cppcheck | 2.7 available | pending |
-| clang-tidy | **not installed** | **blocked** — action A-1 |
-| gcov / gcovr | `-DZS_COVERAGE=ON` | available, not yet reported |
+| native CTest | 8 software suites | pass |
+| simulator-only build | `ZS_WITH_MMIO=OFF`, 7 software suites | pass |
+| state/policy/container | lifecycle totality, 11 policies, bounded containers | pass |
+| runtime/preemption | discovery, queue lifecycle, all levels, repeated/interleaved suspend | pass |
+| concurrency | multi-client submit/wait/suspend/cancel/policy-swap races | pass |
+| fault injection | launch/error/hang/quiesce/checkpoint/restore/duplicate/allocation/cancel faults | pass |
+| MMIO mock | ABI/layout/open reset, clean vs 3× checkpoint, export/abort race recovery, depth one, timeout/error/invalid, corruption | 108 checks, pass |
+| legacy RTL | sum + CRC at 14 preemption strides and idle quiesce | 15 checks, pass |
+| integrated AXI RTL | protocol, clean/back-to-back, 3 directed + 5 fixed-seed randomized live restore points, CRC, run/drain reset, invalid/IRQ | 33 checks, pass |
+| queue subsystem RTL | four queues, ring wrap/full, malformed descriptors, AXI stalls, tagged multi-context switch/restore, IRQ | 3,510 checks, pass |
+| integrated queue/DataMover RTL | MM2S command/BTT, preempt-tail drain, queue switch, offset restore, exact result, DMA-error CQ/IRQ | 774 checks, pass |
+| Verilator | controller, datapath, legacy shell, queue manager, integrated top | clean |
+| formal controller | legality, quiesced issuing, safe-point and timeout progress | k-induction pass at depth 12 |
+| formal checkpoint | stable context, restore observability, legal consumption | BMC pass through 10 cycles; quiesce/load/done covers reached |
+| cppcheck 2.7 | runtime, policies, backends, tools, driver source | clean |
+| DT/script preflight | bash syntax and `dtc -@` | pass |
+| ABI-v3 queue OOC Vivado | XC7Z020 place/route at 100 MHz | pass: WNS +0.127 ns, TNS 0, WHS +0.098 ns, 5,726 LUT, 6,054 FF, 0 BRAM, 0 DSP |
+| integrated PS/PL overlay | PS7 GP0 + HP0/HP1 + DataMover + IRQ, BIT/HWH/XSA, routed reports | pass: WNS +0.402 ns, TNS 0, WHS +0.020 ns, 6,167 LUT, 6,070 FF, 1.5 BRAM, 0 DSP; board validation not run |
 
-### 3.1 A note on ThreadSanitizer
+`make check` runs the complete non-Vivado sequence and retains unsuppressed logs
+in `build/evidence/`. Vivado is deliberately separate as `make synth` and
+`make overlay`; their generated summaries/manifests are authoritative.
+The final 2026-08-26 sweep executed 31 passing CTest cases across native,
+simulator-only, ASan/UBSan, and TSan configurations, plus 4,332 passing RTL
+checks (15 + 33 + 3,510 + 774), with zero failures.
 
-TSan aborts with `unexpected memory mapping` under this host's WSL2 kernel 6.18
-because of its ASLR entropy. This is a known TSan/kernel interaction, **not a
-defect in this code**; running under `setarch -R` (ASLR disabled) works. The
-`scripts/run_tests.sh` wrapper does this automatically.
+## 3. Required-case map
 
-### 3.2 Defects the sanitizers actually found
+| Required case | Board-independent evidence | Target/HIL status |
+| --- | --- | --- |
+| repeated device initialization | MMIO injected transport open/close balance; driver open resets stale state | HIL pending |
+| submit/complete without preemption | mock clean reference + AXI clean sum/CRC | pending |
+| multiple legal preemption points | legacy stride sweep; integrated directed 23/151/279 plus 5 fixed-seed randomized targets, all draining to 64-word boundaries; mock 3× | pending |
+| reset idle/active | power-on idle reset plus integrated reset during active run and checkpoint drain | driver/board pending |
+| invalid command / ABI | AXI error IRQ and mock ABI rejection | pending |
+| timeout | hostile and MMIO stall paths | pending |
+| pending/active cancellation | fault suite; backend abort | pending |
+| queue exhaustion | bounded pool and physical-depth clamp | pending |
+| device error | injected completion error | pending |
+| back-to-back jobs | mock depth-one and AXI fresh-state test | pending |
+| concurrent submit/cancel | direct 128-job submit/cancel race plus active/pending fault cases | target stress pending |
+| exact resumed reference | stateful sum and CRC equivalence | `zs-hil` prepared, not run |
+| cleanup on failures | sanitizer/fault accounting and balanced open/maps/refs | module/HIL pending |
 
-Recorded because they justify the cost of running them:
+## 4. Sanitizers and environment distinctions
 
-1. **ASan:** `zs_runtime_set_policy()` freed a policy object while the scheduler
-   thread was still inside its `schedule()` call. Fixed by holding `rt->mtx`
-   across the policy call, which is sound because the policy contract forbids
-   blocking or calling back.
-2. **TSan:** a recycled command could still be referenced by the backend, since
-   the completion and cancellation paths did not both guarantee the backend had
-   dropped its pointer. Fixed by issuing `cancel()` for any launched command
-   before returning it to the pool.
-3. **TSan:** `backend.h` documented that hooks are never called concurrently for
-   one hwQueue. That was simply false — `poll()` runs on the completion thread
-   while `launch()` runs on the worker thread. The *documentation* was wrong,
-   not the design; it now states the real contract.
+- Project C is compiled with `-Wall -Wextra -Werror`, shadow, cast, prototype,
+  VLA, redundant-declaration, and format checks.
+- ASan+UBSan pass with `detect_leaks=0`. LeakSanitizer itself cannot run under
+  this WSL ptrace restriction; enable it with `ZS_ENABLE_LSAN=1` on native Linux.
+- Direct TSan fails on this WSL kernel with `unexpected memory mapping`.
+  `setarch $(uname -m) -R` supplies a usable shadow mapping. Logs are no longer
+  suppressed. A historical one-off queue backpressure assertion failure was
+  followed by five direct passes and no TSan report; the final retained sweep
+  is the authoritative result and any recurrence is a project failure to
+  investigate, not an automatic environment waiver.
+- clang-tidy is unavailable. cppcheck is the static-analysis run actually made.
+- Matching PYNQ kernel headers are unavailable on the host, so kernel-module
+  compilation is reported as a skip, not a pass.
 
----
+## 5. Formal scope
 
-## 4. Formal properties (designed, not yet discharged)
+`rtl/formal/zs_preempt_ctrl.sby` proves the controller properties by temporal
+k-induction and reaches quiesce, timeout, restore, and abort covers.
+`zs_checkpoint.sby` uses a bounded ten-cycle controller+CRC datapath model; it
+checks continuous-quiesce stability, imported-context observability, stopped
+consumption, and command mutual exclusion, and reaches live quiesce, context
+load, and done covers. The bounded datapath result is not described as an
+unbounded proof.
 
-`rtl/assertions/` is to hold SVA for the properties that bounded model checking
-can settle more convincingly than simulation. SymbiYosys is available in the
-environment; the sibling `zynq-streaming-accelerator` repo demonstrates the flow
-on this host.
+The formal clock is marked as a global formal clock; Yosys reports it as
+undriven in the harness, which is expected for this SymbiYosys clock idiom.
 
-| Property | Statement |
-| --- | --- |
-| **P-1** | `quiesced |-> $stable(ctx_accum) && $stable(ctx_crc) && $stable(ctx_index)` — INV-CTX-STABLE, proven rather than sampled |
-| **P-2** | `pause_req && at_safe_point |-> ##[1:QUIESCE_TIMEOUT] (quiesced \|\| quiesce_fail)` — the protocol always terminates |
-| **P-3** | `ctx_load |=> (accum == $past(ctx_accum_i))` — restore actually reinstates |
-| **P-4** | `!issue_en && chunk_cnt == 0 |=> $stable(accum)` — no state change while stopped |
-| **P-5** | `s_ready |-> active` — no consumption outside a command |
+## 6. Physical and hardware gates
 
-**Status: `designed`.** These are not yet written or discharged, and no claim in
-this repository depends on them; they would strengthen V-6 from "checked every
-cycle across 14 stride sweeps" to "proven for all reachable states".
+Completed on this host:
 
----
+1. full-shell OOC synthesis/place/route with raw utilization/timing parser —
+   passed;
+2. one PS/PL overlay build with setup/hold, route, HWH, and unlimited DRC review
+   — passed; the script rejects error/critical-warning DRCs and records 17
+   warnings plus 2 advisories from generated AMD DataMover/interconnect IP.
 
-## 5. Reference model
+Still required after board access exists:
 
-`zs_sim_reference()` in `backends/sim.c` is the single definition of a correct
-result, shared by the software backend and the tests. The RTL implements the
-same CRC32 (reflected, poly `0xEDB88320`) so hardware and software agree bit for
-bit — which is what allows the RTL testbench's golden values to be cross-checked
-against the C model rather than against themselves.
+3. native PYNQ 3.0.1 host and exact-kernel module compilation;
+4. ID/scratch/IRQ and one clean job;
+5. `zs-hil` one live checkpoint with exact equivalence;
+6. legal-point, repeated-use, error/reset/cancel target matrix;
+7. controlled 100+ sample overhead benchmark.
 
----
-
-## 6. Gaps
-
-Stated plainly, per charter §12.4:
-
-- **No hardware-in-the-loop testing.** Everything RTL is simulation and
-  post-route analysis. Blocked on E-4.
-- **Formal properties are designed, not discharged.**
-- **clang-tidy is not installed**, so the static-analysis gate is not green.
-- **No fuzzing yet** of the public API or context parsing, which charter §4.2
-  asks for. The context-rejection path (V-1) is the natural first fuzz target
-  since it parses attacker-influenced bytes.
-- **Coverage is not yet measured**, though the instrumentation is wired up.
+Steps 1–2 establish **physically implemented but not hardware validated**.
+Steps 3–6 are required for hardware validation. Mock timings are not overhead
+results.

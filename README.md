@@ -1,220 +1,299 @@
-# zsched — Preemptive Accelerator Scheduling for Zynq
+# zsched — queue-driven, checkpoint-preemptible accelerator scheduling for Zynq
 
-A C11 accelerator-scheduling runtime, deterministic simulation backend, and a
-checkpointable Verilog accelerator/control pair targeting the Zynq-7000. The
-runtime implements priority, fairness, deadline, and preemption policies; the
-hardware/software integration needed to run those policies against a PYNQ-Z2
-has not been built.
+ZSCHED is a hardware/software accelerator-scheduling subsystem in the shape of a
+real queue-driven device. Applications submit work through `libzsched`; a
+software policy layer decides which queues are eligible; a Linux character
+driver owns coherent DDR **command and completion rings**; and a PL **queue
+manager** fetches descriptors over AXI, runs them on a checkpointable
+accelerator, and writes completions back with an interrupt. Its research focus
+is preemptive scheduling with **exact, bit-identical checkpoint/resume** across
+independent hardware queues.
 
-The design is grounded in **XSched** (Shen et al., OSDI '25) and in the FPGA checkpointing
-literature (Attia & Betz, TRETS '20; EPOCH, arXiv '25).
+The design deliberately keeps **policy in software and mechanism in hardware**.
+The PL arbitrates among simultaneously-eligible queues with plain round robin;
+it never implements EDF, priority, or fairness. Software chooses which queues
+are enabled, suspended, resumed, or preferred.
 
----
+## The problem
 
-## Status
+A single FPGA accelerator is a shared, non-preemptible resource. If a long
+low-priority job holds it, latency-sensitive work waits for the whole job. GPUs
+solve this with hardware queues, doorbells, and context switching; small SoC
+accelerators usually cannot preempt at all. ZSCHED builds the smallest credible
+version of the GPU-style control structure on Zynq-7000 — multiple command
+queues, shared-memory descriptor rings, interrupt-driven completions — and adds
+what commodity accelerators lack: **exact mid-command checkpoint and resume**,
+so a job can be paused at a safe point, its architectural state saved in a
+small tagged PL-local context file, another queue's job run, and the first
+resumed to a bit-identical result.
+
+## Architecture
+
+```text
+ applications
+     │  libzsched public API (submit / wait / suspend / resume / cancel)
+     ▼
+ software scheduling policy  ── 11 deterministic policies, worker + poller
+     │
+     ├─────────────► sim backend (deterministic, board-independent)
+     │
+     ▼  driver-ring backend
+ /dev/zsched  (Linux misc char driver, ABI v3)
+     │  queue create · coherent buffer alloc · submit · wait · queue control
+     ▼
+ coherent DDR rings          ── per-queue SQ (descriptors) + CQ (completions)
+     │  producer/consumer pointers via AXI-Lite CSR + monotonic sequences
+     ▼
+ PL queue manager + AXI descriptor fetcher   (zs_queue_subsystem_axi)
+     │  round-robin over eligible queues; fetch 64 B descriptor over AXI4
+     ▼
+ preemption / checkpoint controller          (zs_preempt_ctrl)
+     ├──── per-queue local checkpoint slot (queue+cmd+accel+version tagged)
+     ▼
+ checkpointable accelerator                  (zs_accel_scan: sum / CRC32)
+     │  payload delivered on an AXI-stream boundary (vendor DMA/DataMover)
+     ▼
+ completion writer → CQ ring + IRQ → driver wakes waiters
+```
+
+Three RTL blocks compose into `zs_queue_scan_top`:
+
+- **`zs_queue_subsystem_axi`** — AXI4-Lite control slave (global CSRs + four
+  per-queue windows), a focused AXI4 memory master that reads descriptors and
+  writes completions in aligned single beats, round-robin queue selection, four
+  tagged checkpoint slots, the IRQ block, and hardware event counters.
+- **`zs_preempt_ctrl`** — the safe-point quiesce/abort/restore handshake.
+- **`zs_accel_scan`** — a stateful sum / order-sensitive CRC32 engine that
+  exports and imports exact architectural state at 64-word safe points.
+
+Payload movement is **out of scope for this custom RTL by design**. The queue
+manager fetches only descriptors and writes only completions. The offline Zynq
+block design connects a vendor AXI DataMover MM2S channel on PS HP1 to the
+accelerator's stream input; the ring master uses HP0. A preemption interlock
+drains and discards the abandoned MM2S tail through TLAST/status before another
+queue may own the stream. In simulation, the DataMover is modelled independently
+from descriptor memory.
+
+## Command lifecycle
+
+1. Userspace submits a logical job to a queue via `libzsched`.
+2. The driver-ring backend calls `ZSCHED_IOC_SUBMIT`.
+3. The driver validates opaque buffer handles and parameters, translates handles
+   to DMA addresses, and writes a 64-byte descriptor into the coherent SQ ring.
+4. `dma_wmb()`, then the driver advances the SQ producer pointer (AXI-Lite CSR
+   write — the doorbell).
+5. The PL queue manager, when this queue wins round robin, fetches the
+   descriptor over AXI4 and dispatches it to the accelerator.
+6. The accelerator streams payload and runs, checkpointing on a preempt request.
+7. On completion the manager writes a 64-byte completion into the CQ ring,
+   advances the CQ producer, and raises `ZS_IRQ_COMPLETION`.
+8. The driver ISR W1C-acks the cause and wakes the waiter; `ZSCHED_IOC_WAIT`
+   drains one completion, validates its monotonic sequence, and releases pinned
+   buffers.
+
+Descriptor and completion are each one 64-byte cache line. Stale-entry
+protection is by **monotonic pointers plus a full expected sequence** in every
+completion (slot = counter & (entries−1)); the driver rejects a completion whose
+sequence does not match.
+
+## Current status
+
+Current status is **implemented, verified in simulation/formal, and routed as a
+complete PS7/PL design; not hardware validated.** No claim on this page is
+`board-tested`.
 
 | Deliverable | Status |
 | --- | --- |
-| Research package + architecture decision | ✅ `researched` / `designed` |
-| C11 runtime, 11 scheduling policies, backend abstraction | ✅ `implemented` |
-| All four preemption levels incl. **Lv3b exact resumption** | ✅ runtime/simulation `implemented`, `verified` |
-| RTL: preemption controller + checkpointable accelerator | ✅ `simulated`, `routed` |
-| Linux driver + ABI | ⚠️ standalone source present; not connected to a runtime backend and never loaded |
-| Benchmarks + evaluation | ✅ `simulated` |
-| Technical report | ✅ written |
-| Board measurements | ❌ **blocked** — board unreachable |
+| C11 runtime, deterministic simulator, 11 policies | implemented; native + ASan/UBSan/TSan clean |
+| `libzsched` driver-ring backend (`zynq0` / `scan0`) | implemented; injected-driver tests pass |
+| Linux char driver: queues, coherent rings, IRQ, mmap | implemented; **not target-compiled** (no PYNQ kernel tree here) |
+| Fixed-width driver/PL ABI **v3** | implemented; layout, error, and race tests pass |
+| PL queue manager + AXI descriptor/completion engine | implemented; 3510-check directed+randomized sim passes |
+| Integrated queue/DataMover/preemption boundary | implemented; 774-check switch/drain/exact-restore/error sim passes |
+| Exact save / switch / restore across queues (Lv3b) | verified in RTL sim and mock backend |
+| Formal checkpoint/controller proofs | k-induction prove + BMC + cover pass |
+| Verilator lint (5 top modules) | clean |
+| OOC synthesis + P&R on `xc7z020` | routed; **100 MHz met** after queue pipeline (figures below) |
+| Integrated PS7/PL implementation | **routed at 100 MHz**; BIT/HWH/XSA emitted; no board claim |
+| PYNQ-Z2 hardware bring-up | **pending; board unavailable** |
 
-Every claim carries a status marker: `researched · designed · implemented · simulated ·
-synthesized · routed · board-tested · benchmarked · verified · blocked`.
+### Synthesis (out-of-context, `zs_queue_subsystem_axi`, `xc7z020clg400-1`)
 
-**No result is `board-tested`.** The PYNQ-Z2 is unreachable — see
-[`ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) findings E-4/E-5.
+<!-- SYNTH_NUMBERS -->
+Fresh OOC place-and-route of the pipelined ABI-v3 queue manager (Vivado 2025.2),
+100 MHz (10 ns) target:
 
-### Verification
+| Metric | Value |
+| --- | --- |
+| Slice LUTs | 5726 |
+| Slice registers | 6054 |
+| BRAM tiles | 0 |
+| DSPs | 0 |
+| WNS / TNS | **+0.127 ns** / 0.000 ns |
+| WHS / THS | +0.098 ns / 0.000 ns |
+| Timing at 100 MHz | **met** |
 
-```
-7 test suites, ~900 checks + 15 RTL checks — all passing
-  plain build .................. pass
-  AddressSanitizer + UBSan ..... pass
-  ThreadSanitizer .............. pass
-  RTL equivalence (iverilog) ... pass
-  Verilator lint ............... clean
-  cppcheck ..................... clean
-```
+The reproduced baseline was WNS −4.375 ns/TNS −3403.145 ns with 1,910 failing
+endpoints. Timing was closed architecturally by registering queue selection,
+ring-mask/offset generation, base addition, and CQ occupancy, and by replacing
+the dynamic queue search with a four-entry rotating priority encoder. No timing
+exceptions or clock relaxation were used. Numbers cover the queue/scheduling
+RTL only; vendor DataMover/interconnect utilization is reported by the full
+overlay. See [TIMING_CLOSURE.md](docs/implementation/TIMING_CLOSURE.md) for the
+baseline critical path and every implementation iteration.
 
-`./scripts/run_tests.sh` runs every gate. Six real defects were found by these tools rather
-than by inspection — see [`TECHNICAL_REPORT.md`](docs/report/TECHNICAL_REPORT.md) §8.2.
+### Integrated Zynq implementation (`zs_queue_scan_top` + PS7 + transport IP)
 
-### Headline measurements
+The complete Vivado block design was synthesized, optimized, placed, physically
+optimized, and routed on the same part. These are **offline implementation
+results**, not board measurements.
 
-| Quantity | Value | Status |
-| --- | --- | --- |
-| Preemption controller area | **24 LUT (0.045 %), 41 FF**, Fmax 272 MHz | `routed` |
-| Accelerator + controller | 330 LUT (0.62 %), timing met at 100 MHz | `routed` |
-| Context size | **72 bytes** | `measured` |
-| Safe-point latency | ≤ 64 cycles (~640 ns); idle quiesce 2 cycles | `simulated` |
-| Foreground p99 vs unscheduled | **2.06× better** (0.725 ms vs 1.490 ms) | `simulated` |
-| Throughput cost of scheduling | ~2.5× | `simulated` |
+| Metric | Result |
+| --- | ---: |
+| FPGA | `xc7z020clg400-1` |
+| PL clock | 100 MHz |
+| Slack-derived Fmax estimate | 104.19 MHz (no frequency sweep) |
+| Routed WNS / TNS | **+0.402 ns** / 0.000 ns |
+| Routed WHS / THS | **+0.020 ns** / 0.000 ns |
+| Setup / hold failing endpoints | 0 / 0 |
+| Unclocked / unconstrained internal endpoints | 0 / 0 |
+| Slice LUTs | 6,167 |
+| Slice registers | 6,070 |
+| BRAM tiles | 1.5 (vendor DataMover FIFO; custom queue OOC remains 0) |
+| DSPs | 0 |
+| Routed nets with errors | 0 |
+| DRC error / critical-warning violations | 0 / 0 |
+| RTL simulation | 4,332 checks, 0 failures |
+| Formal | controller prove/cover + checkpoint BMC/cover PASS |
+| Driver target build | SKIP — matching PYNQ 3.0.1 kernel tree unavailable |
+| Board validation | **NOT RUN — board unavailable** |
 
-For scale: EPOCH reports **62.2 µs per configuration frame** on this same device. Our entire
-context is smaller than one 404-byte frame.
-
----
-
-## The gap this project addresses
-
-XSched provides a portable preemptive scheduling framework for accelerators, built on a
-**preemptible command queue (XQueue)** and a **three-level hardware model**:
-
-| Level | Capability | Preemption latency |
-| --- | --- | --- |
-| Lv1 | block launching of *pending* commands | ≈ N·T (N = in-flight threshold) |
-| Lv2 | deactivate the queue, stopping *in-flight* commands | ≈ 1·T |
-| Lv3 | interrupt the *running* command | 32 µs, independent of T |
-
-Two facts, established from the paper and its source, define the opening:
-
-1. **XSched's FPGA support is Lv1 only.** Its Table 3 marks Lv2-for-FPGA as supportable but
-   unimplemented, and Lv3-for-FPGA as unsupportable. That judgement is made about the opaque
-   OpenCL/XRT kernel model — and the repository contains no Xilinx or Zynq backend at all.
-2. **XSched's Lv3, everywhere, is restart-based.** Paper §6.3: NVIDIA GPUs cannot resume an aborted
-   kernel, so XSched restarts *manually-certified idempotent* kernels from the beginning.
-
-When the accelerator RTL is ours to author, neither limitation is fundamental. This project targets:
-
-> **Lv3b — interruption with exact resumption.** Bounded preemption latency *and* no lost work,
-> with no idempotence requirement — strictly stronger than the reference implementation's Lv3.
-
-See [`docs/research/XSCHED_DEEP_DIVE.md`](docs/research/XSCHED_DEEP_DIVE.md) §7 for the evidence.
-
----
-
-## Implemented architecture
-
-The working system is in-process. Application threads submit through
-`libzsched`; runtime worker/poller threads evaluate one of eleven policies and
-invoke the `zs_backend_ops_t` vtable. Only `backends/sim.c` is registered in the
-default build.
-
-```
- application threads
-        │ zs_submit / event waits
-        ▼
- libzsched (runtime/, policies/)
-   bounded queue rings + worker/poller threads
-        │ zs_backend_ops_t
-        ▼
- backends/sim.c
-   sim_vector | sim_scan | sim_pipeline
-   chunk safe points + 72-byte saved context
-```
-
-Two additional implementation artifacts are tested separately from that path:
-
-- `rtl/shell/zs_preempt_ctrl.v` and `rtl/accelerators/zs_accel_scan.v` are
-  connected by `rtl/sim/tb_preempt_equivalence.v` and have been routed
-  out-of-context on `xc7z020clg400-1`;
-- `driver/zsched_drv.c` and `driver/zsched_abi.h` define a Linux character
-  driver/ABI, but no backend calls it and it has not been compiled for or loaded
-  on the target board.
-
-The multi-process `zschedd` daemon, shared-memory IPC, MMIO/UIO backend,
-AXI4-Lite CSR block, PL descriptor fetcher, context DMA, and event log shown in
-the design documents remain planned integration work. In particular,
-`ZS_WITH_MMIO=ON` currently names `backends/mmio.c`, which does not exist, so the
-option is not a usable hardware build.
-
-Rationale, scoring against five alternatives (kernel-first, bare-metal, AMP, FPGA microkernel), and
-the register of retained advanced goals with their triggers:
-[`docs/architecture/ARCHITECTURE_DECISION.md`](docs/architecture/ARCHITECTURE_DECISION.md).
-
-The architecture decision and trade study are retained in the linked document;
-the status labels there distinguish this intended split design from the
-in-process implementation above.
-
----
+The routed worst setup path is now queue occupancy-high-water comparison into
+sticky IRQ event generation (15 levels, 9.063 ns data delay, 61.6% routing),
+not arbitration or descriptor address generation. The default Vivado DRC has
+17 warnings and 2 advisories inside AMD DataMover/AXI conversion IP
+(asynchronous-reset RAM controls, unused physical LUT inputs, and a no-load
+net); it has no errors or critical warnings, bitgen passes its DRC, and the
+warning audit is retained in
+[TIMING_CLOSURE.md](docs/implementation/TIMING_CLOSURE.md).
 
 ## Quick start
 
-```sh
-make            # build
-make test       # unit + integration + concurrency + fault injection
-make check      # everything: tests + ASan + TSan + RTL + lint
-make rtl-sim    # RTL preemption equivalence testbench
-make synth      # expensive Vivado OOC place/route; not needed for normal use
-make bench      # benchmark sweep -> results/bench_sim.csv
+Board-independent work:
 
-./build/zsctl info sim0     # what can this device actually do?
-./build/zsctl policies      # list scheduling policies
+```sh
+make                 # strict C11 build: sim + driver-ring backend
+make test            # native CTest (8 software suites + RTL aggregate)
+make rtl             # four RTL benches, including integrated queue/DataMover exact restore
+make lint            # Verilator lint (five controller/datapath/integrated tops)
+make formal          # controller proof + checkpoint BMC/cover
+make board-dtbo      # compile the PYNQ platform-device overlay
+make check           # every pre-synthesis gate, logs retained under build/evidence
+make synth           # OOC place/route on xc7z020 (Vivado)
+make overlay         # routed PS7 + GP0/HP0/HP1/DataMover/IRQ design and BIT/HWH/XSA
+
+./build/cmake/zsctl info sim0
+./build/cmake/zsctl policies
 ```
 
-## Documentation
+`make check` runs: the native strict build + 8 software suites; a
+`ZS_WITH_MMIO=OFF` simulator-only build (7 suites, proving the simulator stands
+alone); ASan+UBSan; ThreadSanitizer (with WSL ASLR handling); the four RTL
+testbenches; Verilator lint; the formal proofs; cppcheck; board-script syntax
+and device-tree compilation; and a target kernel-module build that is
+**explicitly skipped** when no matching kernel tree is present. Vivado flows are
+separate because of their run time and memory footprint.
 
-**Research**
-- [`RESEARCH_PLAN.md`](docs/research/RESEARCH_PLAN.md) — thesis, method, phases, risks
-- [`XSCHED_DEEP_DIVE.md`](docs/research/XSCHED_DEEP_DIVE.md) — XQueue semantics, the three-level
-  model, the HAL porting contract, and exactly what XSched does and does not do for FPGAs
-- [`RELATED_SYSTEMS.md`](docs/research/RELATED_SYSTEMS.md) — comparison matrix across accelerator
-  scheduling, FPGA preemption, FPGA operating systems, and GPU/kernel runtimes
-- [`ZYNQ_CAPABILITY_AUDIT.md`](docs/research/ZYNQ_CAPABILITY_AUDIT.md) — every mechanism classified
-  as directly supported / needs RTL / needs kernel work / uncertain / unsupported-with-reason
-- [`FEASIBILITY_EXPERIMENTS.md`](docs/research/FEASIBILITY_EXPERIMENTS.md) — pre-registered
-  experiments, each with a falsifiable outcome and an "if it fails" branch
-- [`OPEN_RESEARCH_QUESTIONS.md`](docs/research/OPEN_RESEARCH_QUESTIONS.md) — Q1–Q8, ranked
-- [`BIBLIOGRAPHY.md`](docs/research/BIBLIOGRAPHY.md) — annotated, with read-status per source
+## Verification summary
 
-**Architecture**
-- [`ARCHITECTURE_DECISION.md`](docs/architecture/ARCHITECTURE_DECISION.md) — six candidates scored
-- [`SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
-- [`COMMAND_LIFECYCLE.md`](docs/architecture/COMMAND_LIFECYCLE.md) — the state machine and its invariants
-- [`CONCURRENCY_MODEL.md`](docs/architecture/CONCURRENCY_MODEL.md) — threads, lock order, ownership
-- [`MEMORY_MODEL.md`](docs/architecture/MEMORY_MODEL.md) — coherence, and why cache maintenance forces a driver
+- **Software:** state, policy, containers, runtime, preemption, concurrency,
+  fault injection, and driver-ring/mock-driver integration. Covered: ABI version
+  mismatch, invalid queue IDs, invalid buffer handles, ring-full, queue
+  suspend/resume with exact result and context-tag check, timeout, error
+  completion, repeated waits, and malformed-completion rejection.
+- **RTL directed + randomized (`tb_queue_subsystem`, 3510 checks):** four
+  queues, arbitrary ring wrap, randomized occupancy, queue activation/
+  deactivation, completion interrupts, preemption in different accelerator
+  phases, resume after another queue executes, multiple stored contexts, reset,
+  AXI backpressure/latency, malformed descriptors, and completion-ring-full.
+- **Exact equivalence:** `tb_axi_checkpoint_integration` (33 checks) and
+  `tb_preempt_equivalence` (15 checks) confirm save → abort → restore → resume
+  reproduces uninterrupted sum and CRC results at directed and randomized live
+  points.
+- **Integrated transport (`tb_queue_scan_top`, 774 checks):** MM2S command
+  address/BTT generation, checkpoint-tail discard, status drain, queue switch,
+  restore from the exact source offset, CQ metadata, DataMover error completion,
+  and sticky IRQ causes.
+- **Formal:** unbounded controller safety/progress by k-induction, plus
+  checkpoint BMC and cover reachability.
+- **Assertions** (bounded/formal + sim) cover queue-pointer bounds, no
+  descriptor consumed twice, no completion generated twice, no consumer advance
+  without a descriptor, context stability while quiesced (`INV-CTX-STABLE`),
+  command-ID/context consistency, no execution of a disabled queue, aligned
+  single-beat AXI bursts, and no lost IRQ event.
+- Warnings-as-errors, ASan/UBSan, TSan, Verilator, cppcheck all clean.
 
-**Preemption**
-- [`PREEMPTION_MODEL.md`](docs/preemption/PREEMPTION_MODEL.md) — the capability hierarchy and safe-point protocol
-- [`CONTEXT_FORMAT.md`](docs/preemption/CONTEXT_FORMAT.md)
-- [`ARBITRARY_CHECKPOINTING_INVESTIGATION.md`](docs/preemption/ARBITRARY_CHECKPOINTING_INVESTIGATION.md) — why readback is an extension, with evidence
+`scripts/run_tests.sh` retains unsuppressed logs under `build/evidence`. On this
+WSL host LeakSanitizer cannot ptrace and is disabled by default; set
+`ZS_ENABLE_LSAN=1` on native Linux.
 
-**API, verification, evaluation, report**
-- [`RUNTIME_API.md`](docs/api/RUNTIME_API.md) · [`DRIVER_ABI.md`](docs/api/DRIVER_ABI.md)
-- [`VERIFICATION_PLAN.md`](docs/verification/VERIFICATION_PLAN.md) — invariants V-1…V-12
-- [`EVALUATION_PLAN.md`](docs/evaluation/EVALUATION_PLAN.md) — results, including the inconclusive ones
-- [`TECHNICAL_REPORT.md`](docs/report/TECHNICAL_REPORT.md)
-- [`ENVIRONMENT_EVIDENCE.md`](docs/bringup/ENVIRONMENT_EVIDENCE.md) · [`PYNQ_Z2_BRINGUP.md`](docs/bringup/PYNQ_Z2_BRINGUP.md)
+## Hardware contract at a glance
 
----
-
-## Target platform
-
-| | |
+| Item | Value |
 | --- | --- |
-| Board | TUL PYNQ-Z2 |
-| Device | `xc7z020clg400-1` — 53,200 LUT · 106,400 FF · 140 × BRAM36 (630 KB) · 220 DSP48E1 |
-| PS | Dual Cortex-A9 @ 650 MHz, 512 MB DDR3, **no IOMMU** |
-| Tools | Vivado / Vitis 2025.2, Verilator 5.051, Yosys, Icarus, gcc 11 / clang 14 |
+| board assumption | TUL PYNQ-Z2, PYNQ 3.0.1 |
+| FPGA | `xc7z020clg400-1`, 100 MHz PL |
+| control | AXI4-Lite, 4 KiB aperture: global CSRs `0x000`+, queue windows `0x100`+ (0x40 each) |
+| descriptor / completion | 64 B each, versioned, cache-line aligned |
+| queues | 4 (parameterized `QUEUE_COUNT`), ring order 2–8 |
+| IRQ causes | completion, preempted, restored, queue error, accel fault (W1C) |
+| context | one small PL-local register slot per queue, tagged {version, queue, cmd, accel} |
+| hardware ID / ABI | `0x5a530301` / 3 |
+| accelerator | `scan0`: sum (op 2), order-sensitive CRC32 (op 3) |
+| safe-point granularity | 64 input words |
+| payload movement | vendor AXI DMA/DataMover on an AXI-stream boundary |
 
-The repository's own `scripts/synth_xc7z020.tcl` targets the raw part
-out-of-context because PYNQ-Z2 board files are absent. The checked local routed
-result for `zs_accel_scan` meets its 100 MHz constraint; it is not a full PS/PL
-design or a board result.
+See [DRIVER_ABI.md](docs/api/DRIVER_ABI.md),
+[CONTEXT_FORMAT.md](docs/preemption/CONTEXT_FORMAT.md), and
+[BOARD_BRINGUP.md](docs/bringup/BOARD_BRINGUP.md) for the exact contract and the
+future board procedure.
 
----
+## Documentation map
 
-## Relationship to other work
+- **Start here:** [ARCHITECTURE.md](ARCHITECTURE.md) — frozen, first-principles
+  system description with traceable numbers
+- Baseline audit: [current-state audit](docs/architecture/CURRENT_STATE_AUDIT.md)
+- Architecture: [system](docs/architecture/SYSTEM_ARCHITECTURE.md),
+  [decision](docs/architecture/ARCHITECTURE_DECISION.md),
+  [concurrency](docs/architecture/CONCURRENCY_MODEL.md),
+  [memory](docs/architecture/MEMORY_MODEL.md),
+  [command lifecycle](docs/architecture/COMMAND_LIFECYCLE.md)
+- Preemption: [model](docs/preemption/PREEMPTION_MODEL.md),
+  [context](docs/preemption/CONTEXT_FORMAT.md),
+  [readback investigation](docs/preemption/ARBITRARY_CHECKPOINTING_INVESTIGATION.md)
+- API: [runtime](docs/api/RUNTIME_API.md), [driver ABI](docs/api/DRIVER_ABI.md)
+- Evidence: [verification](docs/verification/VERIFICATION_PLAN.md),
+  [evaluation](docs/evaluation/EVALUATION_PLAN.md),
+  [environment](docs/bringup/ENVIRONMENT_EVIDENCE.md),
+  [board bring-up](docs/bringup/BOARD_BRINGUP.md)
+- Research/report: [XSched analysis](docs/research/XSCHED_DEEP_DIVE.md),
+  [related systems](docs/research/RELATED_SYSTEMS.md),
+  [technical report](docs/report/TECHNICAL_REPORT.md)
 
-- **XSched** (Apache-2.0) — the abstraction this project adapts. Not vendored; studied and
-  reimplemented in C11. Upstreaming a Zynq backend is a stated aspiration, not a claim.
+## Boundaries and non-goals
 
----
+- Simulation results are simulation results, never PYNQ latency numbers. A
+  routed netlist is not hardware-in-the-loop.
+- Hardware round robin is a resource-sharing **mechanism**, not scheduling
+  policy; all high-level policy stays in software.
+- The custom RTL moves descriptors and completions only. Bulk payload DMA is
+  vendor IP and outside this project.
+- Checkpointing targets explicitly instrumented RTL at 64-word safe points, not
+  arbitrary-cycle capture of third-party IP.
+- Context lives in a small PL-local register file for this milestone; there is
+  no spilling to DDR. For four shallow slots, forcing BRAM would waste blocks
+  and add synchronous-read latency.
+- No daemon, multi-process isolation, general DMA engine, migration, or web UI
+  is claimed.
 
-## Non-goals
-
-- Not a wrapper around PYNQ's Python APIs.
-- Not a reproduction of EPOCH — no public artifact exists; its results are a *target*, not a base.
-- Not a datacenter FPGA shell; the constrained-device setting is the point.
-
----
-
-## Licence
-
-Apache-2.0 — see [`LICENSE`](LICENSE).
+Apache-2.0; see [LICENSE](LICENSE).

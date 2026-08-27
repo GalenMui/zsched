@@ -24,6 +24,7 @@
 // a declared safe point, never at an arbitrary cycle, because stopping mid
 // memory-transaction risks deadlock and data loss.
 
+`timescale 1ns / 1ps
 `default_nettype none
 
 module zs_preempt_ctrl #(
@@ -90,6 +91,13 @@ module zs_preempt_ctrl #(
                     if (abort_req) begin
                         issue_en <= 1'b0;
                         state    <= S_ABORTING;
+                    end else if (resume_req) begin
+                        // Restore after the host exported and aborted a prior
+                        // instance.  This path starts in RUN because ABORT has
+                        // already released the physical slot.
+                        ctx_load <= 1'b1;
+                        issue_en <= 1'b1;
+                        state    <= S_RUN;
                     end else if (pause_req) begin
                         // Stop issuing immediately, but let the current chunk
                         // run to its safe point. This is the whole difference
@@ -102,7 +110,12 @@ module zs_preempt_ctrl #(
 
                 S_DRAINING: begin
                     timer <= timer + 16'd1;
-                    if (!pause_req) begin
+                    if (abort_req) begin
+                        // Reset/cancel must not be lost merely because it
+                        // arrived while a partial chunk was draining.
+                        issue_en <= 1'b0;
+                        state    <= S_ABORTING;
+                    end else if (!pause_req) begin
                         // Host changed its mind before we stopped.
                         issue_en <= 1'b1;
                         state    <= S_RUN;
@@ -140,6 +153,15 @@ module zs_preempt_ctrl #(
                     issue_en  <= 1'b0;
                     if (abort_req) begin
                         state <= S_ABORTING;
+                    end else if (resume_req) begin
+                        // A direct pause -> restore may arrive while the
+                        // controller is still quiesced.  Consume it here so a
+                        // one-cycle command pulse cannot be lost.
+                        ctx_load <= 1'b1;
+                        quiesced <= 1'b0;
+                        ctx_valid <= 1'b0;
+                        issue_en <= 1'b1;
+                        state <= S_RUN;
                     end else if (!pause_req) begin
                         state <= S_RESUMING;
                     end
@@ -150,11 +172,17 @@ module zs_preempt_ctrl #(
                     ctx_valid <= 1'b0;
                     // resume_req distinguishes "continue from the context you
                     // already hold" from "reload a context the host wrote".
-                    if (resume_req) begin
+                    if (abort_req) begin
+                        issue_en <= 1'b0;
+                        state    <= S_ABORTING;
+                    end else if (resume_req) begin
                         ctx_load <= 1'b1;
+                        issue_en <= 1'b1;
+                        state    <= S_RUN;
+                    end else begin
+                        issue_en <= 1'b1;
+                        state    <= S_RUN;
                     end
-                    issue_en <= 1'b1;
-                    state    <= S_RUN;
                 end
 
                 S_ABORTING: begin
@@ -172,7 +200,11 @@ module zs_preempt_ctrl #(
                     // fall back to running normally. Degrade, do not lie.
                     quiesce_fail <= 1'b1;
                     issue_en     <= 1'b1;
-                    if (!pause_req) begin
+                    if (abort_req) begin
+                        issue_en     <= 1'b0;
+                        quiesce_fail <= 1'b0;
+                        state        <= S_ABORTING;
+                    end else if (!pause_req) begin
                         quiesce_fail <= 1'b0;
                         state        <= S_RUN;
                     end
@@ -182,6 +214,31 @@ module zs_preempt_ctrl #(
             endcase
         end
     end
+
+`ifdef FORMAL
+    reg formal_past_valid = 1'b0;
+    always @(posedge clk) begin
+        formal_past_valid <= 1'b1;
+        if (formal_past_valid && rst_n && $past(rst_n)) begin
+            // A declared safe point terminates a live drain on the next cycle.
+            if ($past(state) == S_DRAINING && $past(pause_req) &&
+                $past(at_safe_point) && !$past(abort_req))
+                assert(quiesced);
+            // Failure is explicit when no safe point arrives by the bound.
+            if ($past(state) == S_DRAINING && $past(pause_req) &&
+                !$past(at_safe_point) &&
+                !$past(abort_req) &&
+                $past(timer) >= QUIESCE_TIMEOUT[15:0])
+                assert(quiesce_fail);
+            // Abort/reset is accepted from recovery-sensitive transient states.
+            if (($past(state) == S_DRAINING ||
+                 $past(state) == S_RESUMING ||
+                 $past(state) == S_FAILED) && $past(abort_req))
+                assert(state == S_ABORTING);
+            assert(!(ctx_load && ctx_clear));
+        end
+    end
+`endif
 
 endmodule
 

@@ -1,6 +1,10 @@
 # Preemption Model
 
-**Status:** `implemented` (host + RTL), `simulated` and `routed` (not `board-tested`).
+**Status:** `implemented` in the simulator and the ABI-v3 queue-driven hardware
+path; mock and RTL integration tests pass, including preemption/resume across
+multiple hardware queues. The pipelined queue manager routes OOC with positive
+slack at 100 MHz; board validation is pending. The capability hierarchy below is
+unchanged from earlier milestones.
 
 This document defines zsched's capability hierarchy, the safe-point protocol, and
 exactly what each level does and does not guarantee. Charter §12.4 governs the
@@ -70,7 +74,7 @@ differ, which keeps this honest:
 | Accelerator | Max level | Why |
 | --- | --- | --- |
 | `sim_vector` / `zs_accel_vector` | Lv3b | stateless, trivially chunkable |
-| `sim_scan` / `zs_accel_scan` | Lv3b | stateful, but state is small and nameable |
+| `sim_scan` / hardware `scan0` | Lv3b | stateful, but state is small and nameable |
 | `sim_pipeline` | Lv2 | deep pipeline; no cheap safe point mid-command |
 
 ---
@@ -89,7 +93,7 @@ The core of Lv3b. Implemented in `rtl/shell/zs_preempt_ctrl.v`.
     |                          |<-- at_safe_point = 1 ----|
     |<-- quiesced = 1 ---------|                          |   STATE STABLE
     |                          |                          |
-    |== read context over AXI =======================>    |
+    |        queue manager captures tagged local context |
     |                          |                          |
     |-- pause_req = 0 -------->|                          |
     |-- resume_req ----------->|-- ctx_load ------------->|   reinstate
@@ -105,8 +109,8 @@ Everything else is bookkeeping; this is what makes the exported context
 meaningful. It holds by construction because the only place the context is
 written is guarded by `may_consume`, which is false whenever the controller has
 dropped `issue_en` and the datapath has finished its chunk. It is additionally
-checked at runtime by the testbench, which samples the context registers on
-every cycle that `quiesced` is high and fails if any of them move.
+checked by directed testbenches and a bounded formal harness. Controller
+command legality/progress properties pass unbounded k-induction.
 
 ### 2.2 Draining, and why freezing is wrong
 
@@ -138,61 +142,40 @@ Charter §5.4 asks for each of these explicitly.
 | cancellation while paused | The runtime retires the command and issues `cancel` to the backend; the controller returns to `S_RUN` on `pause_req` deassert. |
 | reset while paused | `rst_n` returns the controller to `S_RUN` and clears all state. Any exported context is stale and is rejected on restore by its command-id check. |
 | timeout before safe point | `quiesce_fail` latches; the controller resumes normal issuing. The runtime logs it and lets the command finish. |
-| malformed / foreign context | Rejected at `restore()` with `ZS_ERR_UNSUPPORTED` — magic, version, accelerator name and command id must all match. The command is then failed rather than silently producing a wrong result. |
+| completion at the requested terminal safe point | Completion wins over checkpoint capture and retires normally. A terminal `index == work_count` context is never saved/restored. |
+| outstanding MM2S tail after checkpoint | The integrated wrapper drains/discards through TLAST and consumes status before admitting another queue, then restore reissues only the remaining payload. |
+| malformed / foreign context | Rejected before `CTX_WRITE` with `ZS_ERR_UNSUPPORTED`; magic, version, accelerator, command, opcode, length, index bound, and checksum must match. |
 
 ---
 
-## 3. Measured costs
+## 3. Costs and bounds
 
-`simulated` and `routed`. **Not board-measured** — see `ENVIRONMENT_EVIDENCE.md` E-4.
+### 3.1 Physical area/timing
 
-### 3.1 FPGA area and timing (Vivado 2025.2, `xc7z020clg400-1`)
-
-| Design | LUTs | FFs | DSP | BRAM | WNS @100 MHz | Fmax |
-| --- | --- | --- | --- | --- | --- | --- |
-| `zs_accel_scan` + controller | **330** (0.62 %) | **170** (0.16 %) | 0 | 0 | +2.684 ns | 136.7 MHz |
-| `zs_preempt_ctrl` **alone** | **24** (0.045 %) | **41** (0.039 %) | 0 | 0 | +6.327 ns | **272.3 MHz** |
-
-The second row is the number that matters: **the preemption control machinery
-itself costs 24 LUTs and 41 flip-flops — under 0.05 % of the XC7Z020 — and runs
-at 272 MHz, so it is nowhere near the critical path.** Whatever makes preemption
-expensive on this platform, it is not the controller.
-
-Comparison point: Attia & Betz report **1.8 % area and no timing overhead** for
-their safe-stopping wrappers. Ours is an order of magnitude inside that, on a
-much smaller device. The remaining ~300 LUTs are the accelerator datapath
-itself (dominated by the bit-serial CRC32), not preemption support.
-
-*Caveat:* these are out-of-context runs of the accelerator and controller. They
-do not yet include an AXI4-Lite CSR block, a descriptor fetcher, or the Zynq PS
-integration, so they are a **lower bound** on the full shell. The comparable
-full-system reference point is E-3: a complete PS+PL PYNQ-Z2 design closing
-timing at 100 MHz on this same toolchain.
+Vivado 2025.2 places and routes the pipelined ABI-v3 queue manager
+(`zs_queue_subsystem_axi`) OOC at a 10 ns target: 5,726 LUTs, 6,054 registers,
+zero BRAM, no DSPs, WNS +0.127 ns, TNS 0, and WHS +0.098 ns. The reproduced
+baseline was WNS −4.375 ns/TNS −3403.145 ns; explicit selection, ring-offset,
+address-add, and CQ-occupancy stages closed the cone without exceptions. The
+retired v2 reports are superseded. OOC excludes PS/interconnect/DataMover and
+top-level effects, so the routed integrated overlay remains final timing
+authority. See `docs/implementation/TIMING_CLOSURE.md`.
 
 ### 3.2 Context size
 
-**72 bytes** measured end-to-end through the runtime (`max_context_bytes`), of
-which the accelerator's own architectural state is 16 bytes
-(accumulator 8 + CRC 4 + index 4); the remainder is the versioned header that
-makes a context self-describing and rejectable.
+The raw architectural context is 16 bytes. The hardware backend's complete
+versioned and checksummed runtime envelope is **80 bytes**, measured by ABI
+layout tests and `max_context_bytes` in the three-preemption mock equivalence
+case. The simulator's private legacy envelope remains 72 bytes.
 
-This is the number that matters against the alternative mechanism. EPOCH reports
-**62.2 µs save / 67.4 µs restore per configuration frame** on this same device;
-a 404-byte frame is already larger than our entire context, and an accelerator
-spanning tens of frames would cost milliseconds. **RTL-native export is roughly
-two orders of magnitude cheaper than configuration readback** — which is why it
-is the primary mechanism and readback is an extension (see
-`ARBITRARY_CHECKPOINTING_INVESTIGATION.md`).
+### 3.3 Safe-point bound
 
-### 3.3 Safe-point latency
-
-Bounded by chunk length: with `CHUNK_LOG = 6` (64 elements) and one element per
-cycle at 100 MHz, worst case is **64 cycles ≈ 640 ns**. Idle quiesce measured at
-**2 cycles**. The controller exposes `safe_point_cycles` so this is measured
-rather than assumed.
-
-This is the knob in the granularity study: smaller chunks reduce preemption
-latency and increase per-chunk overhead.
+Safe points occur every 64 consumed words. With continuously valid payload this
+is at most 64 datapath cycles (0.64 µs at 100 MHz). AXI/DataMover backpressure
+can extend that latency, and the quiesce timeout makes the failure explicit if
+the current chunk cannot drain. `SAFEPT` reports the actual pause-to-quiesced
+count; only a board distribution can replace the no-backpressure bound with
+measured percentiles.
 
 ---
 

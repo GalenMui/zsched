@@ -1,6 +1,6 @@
 # Stage 0 — Environment and Evidence Capture
 
-**Captured:** 2026-07-28
+**Captured:** 2026-07-28; ABI-v2 update 2026-08-03; ABI-v3 update 2026-08-26
 **Host:** `GalenM`, Linux 6.18.33.2-microsoft-standard-WSL2, x86_64 (WSL2 on Windows)
 **Status of this document:** `measured` — every row below was produced by a command run on this
 machine on the capture date. Commands are given so the audit is reproducible.
@@ -35,9 +35,9 @@ not been demonstrated. It is the ground truth that `ZYNQ_CAPABILITY_AUDIT.md` an
 | **meson** | — | absent (CMake used instead; not a blocker) | |
 | **nextpnr-xilinx** | — | absent (not required; Vivado is the P&R path) | |
 
-**Action item (A-1):** `clang-tidy` is required by charter §4.2. It must be installed
-(`apt install clang-tidy-14`) before the static-analysis gate can be declared green. Until then
-the static-analysis gate status is `blocked`, not `pass`.
+`clang-tidy` remains unavailable. `cppcheck 2.7` is the static analyzer actually
+run for Ticket 6 and reports clean; this is recorded separately from an
+unavailable clang-tidy run.
 
 Sanitizers: gcc 11 and clang 14 both provide ASan/UBSan/TSan for **x86_64 host** builds. This
 matters for the architecture decision — host-side simulation and policy code can be sanitized,
@@ -87,7 +87,7 @@ AXI-Lite control, AXI-Stream data, 100 MHz closure, and bitstream/HWH/XSA genera
 demonstrated on this machine for this part. **This project reuses the flow, not the repository.**
 The sibling repositories are read-only inputs and must not be modified (charter §5.3, §13).
 
-Sibling repo commits pinned for provenance (all clean git repos):
+Sibling repo commits originally pinned for provenance:
 
 | Repo | Commit |
 | --- | --- |
@@ -97,6 +97,10 @@ Sibling repo commits pinned for provenance (all clean git repos):
 | `ccsds-ar4ja-ldpc-decoder` | `e900233` |
 
 Reusable constraint reference: `ccsds-ar4ja-ldpc-decoder/constraints/pynq_z2.xdc`.
+
+**2026-08-02 audit note:** `zynq-streaming-accelerator` currently has substantial
+uncommitted user work. It was inspected read-only and was not modified. Its old
+reports remain feasibility context, not evidence for ZSCHED's new shell.
 
 ---
 
@@ -117,6 +121,11 @@ authentication"*, so the board has not been successfully driven from this host i
 **Finding E-5 (`measured`):** `lsusb` is empty. WSL2 has no USB passthrough configured, so **JTAG
 programming and Vivado Hardware Manager from this host are unavailable**. Any board bring-up must
 go over the network (SD-card PYNQ image + SSH/Jupyter), not JTAG.
+
+**Ticket-6 user constraint (2026-08-02):** the board is currently unreachable;
+assume the current image is PYNQ 3.0.1. This is an input assumption, not a
+measured image/version result. No further SSH or HIL attempt is required until
+the user restores access.
 
 ### Consequences that bind the whole project
 
@@ -140,14 +149,15 @@ SSH auth failure; (c) proceed board-blind and treat board bring-up as a separate
 
 ## 4. Cross-compilation status
 
-Not yet established. The Zynq-7000 PS is a **dual-core ARM Cortex-A9 (armv7-a, NEON, VFPv3)**.
-No `arm-linux-gnueabihf-gcc` was found in the toolchain sweep; Vitis 2025.2 ships a GNU armv7
-toolchain that can be used, or `gcc-arm-linux-gnueabihf` can be installed from apt.
+Not established. The Zynq-7000 PS is a **dual-core ARM Cortex-A9 (armv7-a,
+NEON, VFPv3)**. No `arm-linux-gnueabihf-gcc` is in PATH. A focused 2026-08-02
+search of `/tools/AMD/2025.2/gnu` found only MicroBlaze and RISC-V compilers,
+not an ARM Linux toolchain. The running WSL kernel also has no matching build
+tree at `/lib/modules/6.18.33.2-microsoft-standard-WSL2/build`.
 
-**Action item (A-3):** stand up and verify an armv7hf cross-toolchain, and pin the target's glibc
-version, before any driver or on-board runtime work begins. Note that PYNQ v2.7/v3.x images are
-32-bit armv7 Ubuntu-derived with a Xilinx 5.4/5.15-class kernel — the exact kernel version must be
-read off the board (blocked by A-2) because it determines driver API compatibility.
+**Action item (A-3):** use the provided native board scripts to pin the actual
+PYNQ 3.0.1 GCC, glibc, kernel, and headers before compiling the driver. A target
+kernel module cannot be validated against WSL headers.
 
 ---
 
@@ -161,6 +171,51 @@ read off the board (blocked by A-2) because it determines driver API compatibili
 | Board reachable | **fail** | E-4 |
 | JTAG available | **fail** | E-5 — network bring-up only |
 | Host C toolchain + sanitizers | **pass** | §1 |
-| Static analysis (clang-tidy) | **blocked** | A-1 |
+| Static analysis (cppcheck) | **pass** | Ticket-6 run; clang-tidy separately unavailable |
 | ARM cross-toolchain | **not established** | A-3 |
 | RTL simulation + synthesis tools | **pass** | §1 |
+
+## 6. ABI-v3 implementation-ready update
+
+Vivado 2025.2 completed the current queue-driven PS7/PL design entirely offline
+on 2026-08-26. This supersedes the v2 figures in §7:
+
+- ABI-v3 queue-manager OOC: WNS +0.127 ns, TNS 0, WHS +0.098 ns at 100 MHz;
+  5,726 Slice LUTs, 6,054 registers, 0 BRAM, 0 DSP;
+- integrated PS7/GP0/HP0/HP1/DataMover/IRQ route: WNS +0.402 ns, TNS 0, WHS
+  +0.020 ns, THS 0; 6,167 Slice LUTs, 6,070 registers, 1.5 BRAM tiles, 0 DSP;
+- zero failed nets, setup/hold failing endpoints, unclocked registers, or
+  unconstrained internal endpoints;
+- zero error/critical-warning DRCs; 17 warnings plus 2 advisories in generated
+  AMD DataMover/AXI conversion IP, enumerated in `TIMING_CLOSURE.md`;
+- `zsched.bit`, `zsched.hwh`, and `zsched.xsa` emitted with SHA-256 provenance,
+  plus reproducible block-design Tcl, address map, and routed reports.
+
+The first one-worker implementation attempt was interrupted by host memory
+pressure after placement. The flow now has an explicit
+`ZS_VIVADO_RESUME=1` path; the resumed run reused completed synthesis and
+successfully reran placement through bitgen. This is offline physical
+implementation evidence only. No generated product was loaded on a PYNQ-Z2.
+
+## 7. Historical ABI-v2 physical-build status
+
+After synthesis was resumed, Vivado 2025.2 completed both corrected flows on
+2026-08-03:
+
+- full-shell OOC place/route: WNS +1.927 ns, WHS +0.072 ns at 100 MHz; 856
+  Slice LUTs, 778 Slice Registers, four BRAM tiles, zero DSPs, zero failed nets;
+- integrated PS7/GP0/IRQ overlay: WNS +1.167 ns, WHS +0.037 ns at 100 MHz;
+  1,264 Slice LUTs, 1,291 Slice Registers, four BRAM tiles, zero DSPs, zero
+  failed nets;
+- routed overlay DRC: `Checks found: 0` with the unlimited default rule deck;
+- HWH: FCLK0 and GP0 at 100 MHz, direct level-high `IRQ_F2P[0]`, and scan0 at
+  `0x43c00000..0x43c07fff`;
+- BIT, HWH, and XSA products were emitted. Exact hashes are recorded in
+  `PYNQ_Z2_BRINGUP.md`.
+
+The DRC audit initially exposed asynchronous-reset registers in the inferred
+BRAM enable/address cones. Reset-free/synchronously reset request stages now
+isolate both RAM ports; RTL simulation, strict lint, formal checks, and the
+final routed DRC all pass. OOC `HD.CLK_SRC`/`HD.PARTPIN_LOCS` warnings limit its
+boundary timing accuracy, so the integrated overlay is the timing authority.
+This is physical implementation evidence, not board execution evidence.

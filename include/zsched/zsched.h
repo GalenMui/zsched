@@ -283,7 +283,8 @@ typedef struct zs_cmd_stats {
     uint32_t preempt_count;    /**< times this command was preempted */
     uint32_t restore_count;    /**< times a context was restored */
     uint64_t context_bytes;    /**< largest context saved for this command */
-    uint64_t save_ns;          /**< accumulated context-save time */
+    uint64_t preempt_ns;       /**< accumulated request-to-quiesced time */
+    uint64_t save_ns;          /**< accumulated stable context transfer time */
     uint64_t restore_ns;       /**< accumulated context-restore time */
     zs_cmd_state_t final_state;
 } zs_cmd_stats_t;
@@ -450,6 +451,7 @@ typedef struct zs_queue_stats {
     uint64_t total_exec_ns;
     uint64_t total_queue_delay_ns;
     uint64_t total_suspended_ns;
+    uint64_t total_preempt_ns;
     uint64_t total_save_ns;
     uint64_t total_restore_ns;
     uint64_t max_context_bytes;

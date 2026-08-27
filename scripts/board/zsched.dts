@@ -1,0 +1,24 @@
+/dts-v1/;
+/plugin/;
+
+/* PYNQ-Z2 / Zynq-7000 ABI-v3 queue subsystem at GP0 0x43c00000.
+ * IRQ_F2P[0] is GIC SPI 61, encoded as SPI index 29. */
+/ {
+    compatible = "xlnx,zynq-7000";
+
+    fragment@0 {
+        target-path = "/amba";
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <1>;
+
+            zsched_queue0: accelerator@43c00000 {
+                compatible = "zsched,queue-shell-3.0";
+                reg = <0x43c00000 0x00001000>;
+                interrupt-parent = <&intc>;
+                interrupts = <0 29 4>;
+                status = "okay";
+            };
+        };
+    };
+};

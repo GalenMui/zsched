@@ -101,6 +101,7 @@ static void queue_retire(zs_queue_t *q, zs_command_t *c, zs_cmd_state_t st,
     q->stats.total_exec_ns += c->stats.exec_ns;
     q->stats.total_queue_delay_ns += c->stats.queue_delay_ns;
     q->stats.total_suspended_ns += c->stats.suspended_ns;
+    q->stats.total_preempt_ns += c->stats.preempt_ns;
     q->stats.total_save_ns += c->stats.save_ns;
     q->stats.total_restore_ns += c->stats.restore_ns;
     if (c->stats.context_bytes > q->stats.max_context_bytes) {
@@ -206,26 +207,40 @@ static zs_status_t queue_preempt_locked(zs_queue_t *q)
     }
 
     if (q->level == ZS_PREEMPT_RESTART && q->ops->interrupt != NULL) {
+        uint64_t interrupt_ns;
         /* Lv3a: abort and lose the work. Only valid for idempotent commands,
          * which is why we refuse it when the caller marked the job
          * non-preemptible. */
+        t0 = zs_now_ns();
         rc = q->ops->interrupt(q->hwq);
+        interrupt_ns = zs_now_ns() - t0;
         if (rc == ZS_OK) {
             zs_command_t *c;
+            uint64_t now = zs_now_ns();
             for (c = q->inflight.head; c != NULL; c = c->next) {
                 if (c->state == ZS_CMD_RUNNING || c->state == ZS_CMD_INFLIGHT) {
+                    (void)zs_command_set_state(c, ZS_CMD_SUSPENDING);
+                    if (c->running_since_ns != 0) {
+                        c->stats.exec_ns += now - c->running_since_ns;
+                        c->running_since_ns = 0;
+                    }
+                    c->stats.preempt_ns += interrupt_ns;
                     c->stats.preempt_count++;
                     q->stats.preemptions++;
+                    q->preempt_cost_ns = interrupt_ns;
+                    (void)zs_command_set_state(c, ZS_CMD_SUSPENDED);
                 }
             }
         }
     } else if (q->level == ZS_PREEMPT_RESTORE && q->ops->quiesce != NULL &&
                q->ops->checkpoint != NULL) {
+        uint64_t quiesce_ns;
         /* Lv3b: reach a safe point, then export the running command's state so
          * it can resume exactly where it stopped. This is the path that makes
          * preemption free of lost work. */
         t0 = zs_now_ns();
         rc = q->ops->quiesce(q->hwq, 100ULL * 1000ULL * 1000ULL);
+        quiesce_ns = zs_now_ns() - t0;
         if (rc == ZS_OK) {
             zs_command_t *c;
             for (c = q->inflight.head; c != NULL; c = c->next) {
@@ -237,16 +252,23 @@ static zs_status_t queue_preempt_locked(zs_queue_t *q)
                  * up front would strand the command if the export failed:
                  * SUSPENDING has no legal path back to RUNNING, so it could
                  * neither be resumed nor retired by the completion path. */
+                t0 = zs_now_ns();
                 if (q->ops->checkpoint(q->hwq, &c->hw) == ZS_OK) {
-                    uint64_t dt = zs_now_ns() - t0;
+                    uint64_t save_ns = zs_now_ns() - t0;
+                    uint64_t now = zs_now_ns();
                     (void)zs_command_set_state(c, ZS_CMD_SUSPENDING);
-                    c->stats.save_ns += dt;
+                    if (c->running_since_ns != 0) {
+                        c->stats.exec_ns += now - c->running_since_ns;
+                        c->running_since_ns = 0;
+                    }
+                    c->stats.preempt_ns += quiesce_ns;
+                    c->stats.save_ns += save_ns;
                     c->stats.preempt_count++;
                     if (c->hw.context_bytes > c->stats.context_bytes) {
                         c->stats.context_bytes = c->hw.context_bytes;
                     }
                     q->stats.preemptions++;
-                    q->preempt_cost_ns = dt;
+                    q->preempt_cost_ns = quiesce_ns + save_ns;
                     (void)zs_command_set_state(c, ZS_CMD_SUSPENDED);
                 } else {
                     /* Export refused — most often because the command finished
@@ -443,6 +465,8 @@ static void *queue_worker(void *arg)
                 continue;
             }
 
+            now = zs_now_ns();
+            if (c->stats.start_ns == 0) c->stats.start_ns = now;
             c->running_since_ns = now;
             (void)zs_command_set_state(c, ZS_CMD_RUNNING);
             zs_cmd_list_push(&q->inflight, c);
@@ -470,6 +494,7 @@ static void *queue_poller(void *arg)
         size_t i;
         zs_status_t rc;
         bool stopping;
+        bool retired = false;
 
         pthread_mutex_lock(&q->mtx);
         stopping = q->stopping;
@@ -515,10 +540,12 @@ static void *queue_poller(void *arg)
             } else {
                 queue_retire(q, found, ZS_CMD_FAILED, batch[i].status);
             }
+            retired = true;
         }
 
-        /* Timeout sweep: a command that never completes must not strand its
-         * waiter. Invariant V-3. */
+        /* Cancellation and timeout sweep: requests against already-launched
+         * work must reach the backend too, not merely wait for completion.
+         * Invariant V-3 requires every accepted command to terminate. */
         {
             uint64_t now = zs_now_ns();
             zs_command_t *c = q->inflight.head;
@@ -526,24 +553,32 @@ static void *queue_poller(void *arg)
 
             while (c != NULL) {
                 next = c->next;
-                if (c->timeout_at_ns != 0 && now >= c->timeout_at_ns) {
+                if (c->event != NULL && zs_event_cancel_requested(c->event)) {
+                    if (q->ops->cancel != NULL) {
+                        (void)q->ops->cancel(q->hwq, c->hw.id);
+                    }
+                    (void)zs_cmd_list_remove(&q->inflight, c);
+                    queue_retire(q, c, ZS_CMD_CANCELLED, ZS_ERR_CANCELLED);
+                    retired = true;
+                } else if (c->timeout_at_ns != 0 && now >= c->timeout_at_ns) {
                     if (q->ops->cancel != NULL) {
                         (void)q->ops->cancel(q->hwq, c->hw.id);
                     }
                     (void)zs_cmd_list_remove(&q->inflight, c);
                     queue_retire(q, c, ZS_CMD_TIMEDOUT, ZS_ERR_TIMEOUT);
+                    retired = true;
                 }
                 c = next;
             }
         }
 
-        if (n > 0) {
+        if (retired) {
             queue_refresh_state(q);
             pthread_cond_broadcast(&q->cv_worker);
         }
         pthread_mutex_unlock(&q->mtx);
 
-        if (n > 0) {
+        if (retired) {
             zs_runtime_notify(q->rt);
         }
     }
@@ -561,6 +596,7 @@ zs_status_t zs_queue_create(zs_device_t *dev, const zs_queue_config_t *cfg,
     zs_queue_t *q;
     zs_status_t rc;
     uint32_t depth;
+    zs_accel_info_t accel_info;
 
     if (dev == NULL || out == NULL) return ZS_ERR_INVALID_ARG;
     if (cfg == NULL) {
@@ -585,6 +621,16 @@ zs_status_t zs_queue_create(zs_device_t *dev, const zs_queue_config_t *cfg,
     atomic_init(&q->refs, 1); /* the creator's reference */
 
     (void)snprintf(q->accel, sizeof(q->accel), "%s", cfg->accelerator);
+
+    /* A one-command hardware shell cannot accept the runtime's default four
+     * in-flight commands.  Clamp to the discovered physical depth before the
+     * worker starts; treating backend BUSY as a command failure would violate
+     * the accepted-command lifecycle contract. */
+    if (zs_device_get_accel(dev, cfg->accelerator, &accel_info) == ZS_OK &&
+        accel_info.queue_depth > 0 &&
+        q->launch_threshold > accel_info.queue_depth) {
+        q->launch_threshold = accel_info.queue_depth;
+    }
 
     if (pthread_mutex_init(&q->mtx, NULL) != 0) { rc = ZS_ERR_NOMEM; goto fail_free; }
     if (pthread_cond_init(&q->cv_worker, NULL) != 0) { rc = ZS_ERR_NOMEM; goto fail_mtx; }

@@ -20,7 +20,7 @@ add_compile_options(
 option(ZS_SANITIZE_ADDRESS "Build with AddressSanitizer + UBSan" OFF)
 option(ZS_SANITIZE_THREAD  "Build with ThreadSanitizer"          OFF)
 option(ZS_COVERAGE         "Build with coverage instrumentation" OFF)
-option(ZS_WITH_MMIO        "Build the MMIO/UIO hardware backend" OFF)
+option(ZS_WITH_MMIO        "Build the Linux driver/MMIO hardware backend" ON)
 
 if(ZS_SANITIZE_ADDRESS AND ZS_SANITIZE_THREAD)
   message(FATAL_ERROR "ASan and TSan cannot be combined; pick one")
@@ -64,9 +64,7 @@ target_include_directories(zsched
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_link_libraries(zsched PUBLIC Threads::Threads)
-if(ZS_WITH_MMIO)
-  target_compile_definitions(zsched PRIVATE ZS_WITH_MMIO=1)
-endif()
+target_compile_definitions(zsched PRIVATE ZS_WITH_MMIO=$<BOOL:${ZS_WITH_MMIO}>)
 
 # ---------------------------------------------------------------- tests
 
@@ -90,6 +88,9 @@ zs_add_test(test_runtime     tests/integration/test_runtime.c)
 zs_add_test(test_preemption  tests/integration/test_preemption.c)
 zs_add_test(test_concurrency tests/concurrency/test_concurrency.c)
 zs_add_test(test_faults      tests/fault_injection/test_faults.c)
+if(ZS_WITH_MMIO)
+  zs_add_test(test_mmio_backend tests/unit/test_mmio_backend.c)
+endif()
 
 # ---------------------------------------------------------------- tools
 
@@ -100,6 +101,12 @@ target_include_directories(zsbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(zsctl tools/zsctl.c)
 target_link_libraries(zsctl PRIVATE zsched)
 target_include_directories(zsctl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(ZS_WITH_MMIO)
+  add_executable(zs-hil tools/zs_hil.c)
+  target_link_libraries(zs-hil PRIVATE zsched)
+  target_include_directories(zs-hil PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
 
 # ---------------------------------------------------------------- rtl sim
 
@@ -112,8 +119,20 @@ if(IVERILOG_EXE)
             ${CMAKE_CURRENT_SOURCE_DIR}/rtl/accelerators/zs_accel_scan.v
             ${CMAKE_CURRENT_SOURCE_DIR}/rtl/sim/tb_preempt_equivalence.v
     COMMAND ${CMAKE_BINARY_DIR}/tb_preempt
-    COMMENT "Running RTL preemption equivalence testbench"
+    COMMAND ${IVERILOG_EXE} -g2012 -o ${CMAKE_BINARY_DIR}/tb_axi_checkpoint
+            -s tb_axi_checkpoint_integration
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/shell/zs_preempt_ctrl.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/accelerators/zs_accel_scan.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/shell/zs_accel_shell_axi.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/sim/tb_axi_checkpoint_integration.v
+    COMMAND ${CMAKE_BINARY_DIR}/tb_axi_checkpoint
+    COMMAND ${IVERILOG_EXE} -g2012 -o ${CMAKE_BINARY_DIR}/tb_queue_subsystem
+            -s tb_queue_subsystem
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/shell/zs_queue_subsystem_axi.v
+            ${CMAKE_CURRENT_SOURCE_DIR}/rtl/sim/tb_queue_subsystem.v
+    COMMAND ${CMAKE_BINARY_DIR}/tb_queue_subsystem
+    COMMENT "Running legacy checkpoint and ABI-v3 queue RTL testbenches"
     VERBATIM)
-  add_test(NAME rtl_preempt_equivalence
+  add_test(NAME rtl_checkpoint_integration
            COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target rtl-sim)
 endif()
